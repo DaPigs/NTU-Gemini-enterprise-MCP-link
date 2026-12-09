@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>PC-Control 0.4</title>
+<style>
+:root{--bg:#0b0d12;--line:#2a313d;--text:#eef1f5;--dim:#8a93a2;--orange:#ff7a1a;--orange2:#ffb066;--xl:#1f7a4a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1600px;height:900px;background:var(--bg);color:var(--text);font-family:"Segoe UI",system-ui,sans-serif;position:relative;overflow:hidden}
+body:before{content:"";position:absolute;inset:0;background:
+  radial-gradient(760px 520px at 28% 62%,rgba(255,122,26,.20),transparent 62%),
+  radial-gradient(700px 480px at 88% 30%,rgba(90,120,200,.16),transparent 60%)}
+.abs{position:absolute}
+.kicker{font:600 14px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.24em;text-transform:uppercase;color:var(--orange)}
+h1{font-weight:700;font-size:52px;letter-spacing:-.025em;line-height:1.02}
+h1 em{font-style:normal;color:var(--orange)}
+
+/* Excel */
+.win{left:60px;top:250px;width:860px;height:560px;background:#fff;border-radius:12px;box-shadow:0 40px 90px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.06);overflow:hidden;color:#1f2329}
+.title{height:40px;background:var(--xl);color:#fff;display:flex;align-items:center;padding:0 16px;font-size:13px;gap:10px}
+.title .d{margin-left:auto;display:flex;gap:20px;opacity:.85}
+.tabs{height:34px;background:#f3f4f6;display:flex;gap:18px;align-items:flex-end;padding:0 18px;font-size:13px;color:#4b5563;border-bottom:1px solid #e5e7eb}
+.tabs span{padding-bottom:8px}.tabs .on{color:var(--xl);font-weight:600;border-bottom:3px solid var(--xl)}
+.ribbon{height:92px;background:#f9fafb;border-bottom:1px solid #e5e7eb;display:flex;gap:10px;align-items:center;padding:0 16px}
+.rb{height:66px;min-width:70px;border:1px solid transparent;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:12px;color:#374151;padding:0 8px}
+.rb i{font-style:normal;font-size:20px;color:#4b5563}
+.sep{width:1px;height:60px;background:#e5e7eb}
+.fx{height:34px;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;font-size:13px;color:#4b5563}
+.fx .ref{width:70px;padding-left:14px;border-right:1px solid #e5e7eb}.fx .f{padding-left:14px}
+table{border-collapse:collapse;position:absolute;left:0;top:200px}
+td,th{height:40px;border:1px solid #e5e7eb;font-size:16px;padding:0 14px}
+th{background:#f3f4f6;color:#6b7280;font-weight:500;font-size:12px}
+th.r{width:44px}
+td.a{width:300px}td.b{width:190px;text-align:right}td.c{width:330px}
+td.h{font-weight:700}
+td.usel{outline:2px solid #1f7a4a;outline-offset:-2px}
+td.tot{font-weight:700;background:#f0fdf4}
+
+/* Claude Code */
+.term{left:960px;top:250px;width:580px;height:560px;background:#0c0d10;border-radius:12px;box-shadow:0 40px 90px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.07);overflow:hidden}
+.term .bar{height:40px;background:#16181d;display:flex;align-items:center;padding:0 16px;font-size:13px;color:#9aa3b1;gap:8px}
+.lines{padding:16px 22px;font:14px/1.55 "Cascadia Mono",Consolas,monospace;color:#c9ced6}
+.dlg{border-top:2px solid #8b8fd6;padding-top:8px;margin-bottom:12px}
+.lav{color:#a8adf0;font-weight:700}
+.gray{color:#7d8592}
+.dash{border-top:1px dashed #3a3f48;margin:7px 0}
+.q{border-left:2px solid #6b6b6b;padding-left:10px;margin:3px 0 3px 12px;color:#f1f1f1}
+.sel{color:#a8adf0}
+.call{color:#fff}.call b{color:var(--orange2);font-weight:600}
+.out{color:#8d96a5;padding-left:14px;border-left:2px solid #2b303a;margin:2px 0 9px 4px}
+.ok{color:#5fd39a}
+
+.co{font:600 13px/1.35 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;color:var(--orange)}
+.co span{color:#6b7280;font-weight:400;letter-spacing:0}
+.chips{left:60px;top:836px;display:flex;gap:10px}
+.chip{font:600 14px/1 "Cascadia Mono",Consolas,monospace;color:var(--orange2);border:1px solid rgba(255,122,26,.55);background:rgba(255,122,26,.07);border-radius:999px;padding:9px 15px}
+.repo{right:60px;top:845px;font:14px "Cascadia Mono",Consolas,monospace;color:var(--dim)}
+</style></head>
+<body>
+<div class="abs" style="left:60px;top:56px">
+  <div class="kicker">PC-Control 0.4 &middot; MCP server for Claude Code</div>
+  <h1 style="margin-top:16px">Claude drives your Windows apps.<br><em>Your mouse stays yours.</em></h1>
+</div>
+<div class="abs" style="left:960px;top:118px;width:580px;font-size:20px;line-height:1.45;color:#aeb6c3">
+  No focus stolen, no real mouse, no fake keystrokes. It asks you first, in Claude Code's own dialog.
+</div>
+
+<!-- Excel -->
+<div class="abs win">
+  <div class="title"><b>X</b> expenses.xlsx - Excel<span class="d"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span></div>
+  <div class="tabs"><span>File</span><span class="on">Home</span><span>Insert</span><span>Data</span><span>View</span></div>
+  <div class="ribbon">
+    <div class="rb"><i>&#128203;</i>Paste</div><div class="sep"></div>
+    <div class="rb"><i><b>B</b></i>Bold</div><div class="rb"><i>&#931;</i>AutoSum</div><div class="sep"></div>
+    <div class="rb"><i>A&#8595;Z</i>Sort A to Z</div><div class="rb"><i>&#9663;</i>Filter</div><div class="sep"></div>
+    <div class="rb"><i>&#9638;</i>Format</div>
+  </div>
+  <div class="fx"><span class="ref">A3</span><span class="f">Rent</span></div>
+  <table>
+    <tr><th class="r"></th><th>A</th><th>B</th><th>C</th></tr>
+    <tr><th class="r">1</th><td class="a h">Item</td><td class="b h">Amount</td><td class="c"></td></tr>
+    <tr><th class="r">2</th><td class="a">Electricity</td><td class="b">48,50</td><td class="c"></td></tr>
+    <tr><th class="r">3</th><td class="a usel">Rent</td><td class="b">650,00</td><td class="c"></td></tr>
+    <tr><th class="r">4</th><td class="a">Food</td><td class="b">220,00</td><td class="c"></td></tr>
+    <tr><th class="r">5</th><td class="a">Internet</td><td class="b">30,00</td><td class="c"></td></tr>
+    <tr><th class="r">6</th><td class="a">Transport</td><td class="b">61,25</td><td class="c"></td></tr>
+    <tr><th class="r">7</th><td class="a tot">Total</td><td class="b tot">1009,75</td><td class="c"></td></tr>
+  </table>
+</div>
+
+<svg class="abs" style="left:0;top:0" width="1600" height="900" viewBox="0 0 1600 900">
+  <defs><filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+  <!-- Claude's pointer pressing "Sort A to Z" (the real PC-Control cursor: orange arrow + rings) -->
+  <circle cx="372" cy="372" r="28" fill="none" stroke="#ff7a1a" stroke-opacity=".65" stroke-width="2.5"/>
+  <circle cx="372" cy="372" r="47" fill="none" stroke="#ff7a1a" stroke-opacity=".22" stroke-width="2"/>
+  <path d="M372 372 L372 420 L385 409 L394 431 L403 427 L394 405 L410 405 Z" fill="#ff7a1a" stroke="#fff" stroke-width="2.2" stroke-linejoin="round" filter="url(#glow)"/>
+  <!-- the user's own mouse, untouched -->
+  <path d="M640 640 L640 678 L651 668 L659 687 L667 683 L659 665 L673 665 Z" fill="#111" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+</svg>
+<div class="abs co" style="left:424px;top:426px;background:rgba(255,255,255,.92);padding:4px 8px;border-radius:6px">CLAUDE'S POINTER<br><span>click-through, never takes focus</span></div>
+<div class="abs co" style="left:682px;top:684px;color:#374151">YOUR MOUSE AND<br>SELECTION (A3)<br><span>untouched</span></div>
+
+<!-- Claude Code: the permission question first, then PC-Control's real answers (shortened) -->
+<div class="abs term">
+  <div class="bar"><span style="color:#ff7a1a">&#10033;</span> Claude Code</div>
+  <div class="lines">
+    <div class="dlg">
+      <div class="lav">Tool use</div>
+      <div>PC-Control - Read Tool: <span class="gray">(MCP)</span></div>
+      <div class="dash"></div>
+      <div class="gray">question:</div>
+      <div class="q">Claude wants to read the whole text of &laquo;expenses.xlsx - Excel&raquo;.</div>
+      <div class="gray">window: <span style="color:#d4d4d4">"expenses"</span></div>
+      <div class="dash"></div>
+      <div>Do you want to proceed?</div>
+      <div>&nbsp;&nbsp;1. Yes</div>
+      <div class="sel">&#10095; 2. Yes, and don't ask again</div>
+      <div>&nbsp;&nbsp;3. No</div>
+    </div>
+    <div class="call">&#9679; <b>type</b>(expenses, "B7", "=SUM(B2:B6)")</div>
+    <div class="out">B7 now shows &laquo;1009,75&raquo; <span class="ok">&middot; confirmed</span></div>
+    <div class="call">&#9679; <b>click</b>(expenses, "Sort A to Z")</div>
+    <div class="out"><span class="ok">effect observed</span></div>
+  </div>
+</div>
+
+<div class="abs chips">
+  <span class="chip">scroll</span><span class="chip">read</span><span class="chip">shortcuts</span><span class="chip">drop-downs</span>
+  <span class="chip">find &amp; wait</span><span class="chip">Excel &middot; PowerPoint</span>
+</div>
+<div class="abs repo">MIT &middot; github.com/VortexJer/PC-Control</div>
+</body></html>
