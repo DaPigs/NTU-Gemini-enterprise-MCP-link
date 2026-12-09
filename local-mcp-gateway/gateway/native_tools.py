@@ -1,0 +1,778 @@
+"""Native hardened `local_pc_*` tools for files, Excel/Word, <=25s async processes, and codemode_execute."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from .config import GatewayConfig
+
+
+@dataclass
+class ManagedProcess:
+    pid: int
+    command: str
+    cwd: str
+    started_at: float
+    popen: subprocess.Popen[bytes]
+    buffer: bytearray = field(default_factory=bytearray)
+    read_cursor: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    done_event: threading.Event = field(default_factory=threading.Event)
+
+
+class NativeToolRegistry:
+    """Provides atomic file/Excel/Word editing, <=25s long-poll shell processes, and codemode_execute."""
+
+    def __init__(
+        self,
+        config: GatewayConfig,
+        dispatch_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]] = None,
+    ) -> None:
+        self.config = config
+        self.dispatch_callback = dispatch_callback
+        self._processes: Dict[int, ManagedProcess] = {}
+        self._proc_lock = threading.Lock()
+
+    def set_dispatch_callback(
+        self, cb: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+    ) -> None:
+        self.dispatch_callback = cb
+
+    def get_tool_definitions(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "local_pc_read_file",
+                "description": (
+                    "Read a local text file with line numbers (supports offset/length pagination so large files "
+                    "or C:\\temp\\mcp_logs\\*.log spillover dumps can be inspected cleanly)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Absolute or relative file path."},
+                        "offset": {"type": "integer", "description": "0-based starting line index (default 0)."},
+                        "length": {"type": "integer", "description": "Max lines to read (default 250)."},
+                        "encoding": {"type": "string", "description": "Text encoding (default utf-8)."},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "local_pc_write_file",
+                "description": "Atomically write or append UTF-8 text to a local file (creates parent folders automatically).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Target file path."},
+                        "content": {"type": "string", "description": "Text content to write."},
+                        "mode": {
+                            "type": "string",
+                            "enum": ["overwrite", "append"],
+                            "description": "Write mode: 'overwrite' (default) or 'append'.",
+                        },
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+            {
+                "name": "local_pc_edit_block",
+                "description": (
+                    "Atomically replace an exact substring inside a local file (preserves CRLF/LF line endings "
+                    "and verifies uniqueness unless expected_replacements > 1)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Target file path."},
+                        "old_string": {"type": "string", "description": "Exact existing text block to find."},
+                        "new_string": {"type": "string", "description": "Replacement text block."},
+                        "expected_replacements": {
+                            "type": "integer",
+                            "description": "Expected match count (default 1).",
+                        },
+                    },
+                    "required": ["path", "old_string", "new_string"],
+                },
+            },
+            {
+                "name": "local_pc_list_directory",
+                "description": "List files and directories at a local path with sizes and modification timestamps.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Directory path to list."},
+                        "recursive": {"type": "boolean", "description": "Recurse up to max_depth (default false)."},
+                        "max_depth": {"type": "integer", "description": "Max recursion depth (default 2)."},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "local_pc_excel_read",
+                "description": "Read sheet names and cell rows from a local .xlsx/.xlsm Excel workbook via openpyxl.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Path to .xlsx/.xlsm file."},
+                        "sheet": {"type": "string", "description": "Optional worksheet name (defaults to active sheet)."},
+                        "start_row": {"type": "integer", "description": "1-based start row (default 1)."},
+                        "max_rows": {"type": "integer", "description": "Max rows to return (default 100)."},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "local_pc_excel_write",
+                "description": (
+                    "Create or edit a local .xlsx Excel workbook atomically (update specific cell coordinates "
+                    "and/or append rows)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Path to .xlsx workbook (created if missing)."},
+                        "sheet": {"type": "string", "description": "Worksheet name (created if missing)."},
+                        "cells": {
+                            "type": "object",
+                            "description": "Dict mapping cell coordinates (e.g. 'A1', 'B2') to values/formulas.",
+                        },
+                        "append_rows": {
+                            "type": "array",
+                            "items": {"type": "array"},
+                            "description": "List of rows (arrays of values) to append at the bottom of the sheet.",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "local_pc_docx_edit",
+                "description": "Read, create, append paragraphs, or replace text in a local .docx Word document.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Path to .docx file."},
+                        "action": {
+                            "type": "string",
+                            "enum": ["read", "write", "replace"],
+                            "description": "'read' text, 'write'/append paragraphs, or 'replace' text.",
+                        },
+                        "paragraphs": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Paragraphs to write/append when action='write'.",
+                        },
+                        "replacements": {
+                            "type": "object",
+                            "description": "Dict of {old_text: new_text} when action='replace'.",
+                        },
+                    },
+                    "required": ["path", "action"],
+                },
+            },
+            {
+                "name": "local_pc_start_process",
+                "description": (
+                    "Start a local terminal/PowerShell command with non-blocking <=25s long-poll. "
+                    "If it finishes within wait_seconds, returns COMPLETED + exit code + output immediately; "
+                    "if still running, returns RUNNING + pid so you can poll with local_pc_read_process."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Command to execute (PowerShell on Windows)."},
+                        "cwd": {"type": "string", "description": "Working directory (optional)."},
+                        "wait_seconds": {
+                            "type": "number",
+                            "description": "Seconds to long-poll before returning RUNNING (default 20, max 25).",
+                        },
+                    },
+                    "required": ["command"],
+                },
+            },
+            {
+                "name": "local_pc_read_process",
+                "description": "Long-poll new stdout/stderr output from a background process started by local_pc_start_process.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pid": {"type": "integer", "description": "Process PID returned by local_pc_start_process."},
+                        "wait_seconds": {
+                            "type": "number",
+                            "description": "Seconds to wait for new output or process exit (default 20, max 25).",
+                        },
+                        "from_start": {
+                            "type": "boolean",
+                            "description": "If true, return full buffered output instead of incremental output.",
+                        },
+                    },
+                    "required": ["pid"],
+                },
+            },
+            {
+                "name": "local_pc_terminate_process",
+                "description": "Terminate a running background process (and its child tree on Windows) by PID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pid": {"type": "integer", "description": "Process PID to terminate."},
+                    },
+                    "required": ["pid"],
+                },
+            },
+            {
+                "name": "local_pc_list_processes",
+                "description": "List all managed processes started through the Local MCP Gateway and their status.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "local_pc_codemode_execute",
+                "description": (
+                    "Execute a multi-step Python 3 script locally inside the Gateway runtime and return only "
+                    "the final stdout/result. Pre-populated helpers inside your script: "
+                    "`call_tool(name, **kwargs)` (synchronously calls any Gateway or downstream MCP tool!), "
+                    "`run_cmd(cmd, cwd=None, timeout=20)`, `Path`, `json`, `openpyxl`, and `docx`. "
+                    "Assign `result = ...` or `print(...)` to return concise output."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "description": "Python script to execute locally (wrap in <![CDATA[...]]> in XML mode).",
+                        },
+                        "cwd": {"type": "string", "description": "Optional working directory for script execution."},
+                        "timeout_seconds": {
+                            "type": "number",
+                            "description": "Execution timeout in seconds (default 24, max 25).",
+                        },
+                    },
+                    "required": ["code"],
+                },
+            },
+        ]
+
+    def has_tool(self, name: str) -> bool:
+        return any(t["name"] == name for t in self.get_tool_definitions())
+
+    async def execute(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            if name == "local_pc_read_file":
+                return await asyncio.to_thread(self._read_file, args)
+            if name == "local_pc_write_file":
+                return await asyncio.to_thread(self._write_file, args)
+            if name == "local_pc_edit_block":
+                return await asyncio.to_thread(self._edit_block, args)
+            if name == "local_pc_list_directory":
+                return await asyncio.to_thread(self._list_directory, args)
+            if name == "local_pc_excel_read":
+                return await asyncio.to_thread(self._excel_read, args)
+            if name == "local_pc_excel_write":
+                return await asyncio.to_thread(self._excel_write, args)
+            if name == "local_pc_docx_edit":
+                return await asyncio.to_thread(self._docx_edit, args)
+            if name == "local_pc_start_process":
+                return await self._start_process(args)
+            if name == "local_pc_read_process":
+                return await self._read_process(args)
+            if name == "local_pc_terminate_process":
+                return await asyncio.to_thread(self._terminate_process, args)
+            if name == "local_pc_list_processes":
+                return self._list_processes()
+            if name == "local_pc_codemode_execute":
+                return await self._codemode_execute(args)
+            return self._err(f"Unknown native tool: {name}")
+        except Exception as exc:
+            return self._err(f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}")
+
+    @staticmethod
+    def _ok(text: str, pid_tag: Optional[int] = None) -> Dict[str, Any]:
+        res: Dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": False}
+        if pid_tag is not None:
+            res["_pid_tag"] = pid_tag
+        return res
+
+    @staticmethod
+    def _err(text: str) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": text}], "isError": True}
+
+    def _read_file(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        p = Path(str(args["path"])).expanduser().resolve()
+        if not p.is_file():
+            return self._err(f"File not found: {p}")
+        encoding = str(args.get("encoding") or "utf-8")
+        offset = max(0, int(args.get("offset", 0)))
+        length = max(1, int(args.get("length", 250)))
+
+        text = p.read_text(encoding=encoding, errors="replace")
+        lines = text.splitlines()
+        total = len(lines)
+        sliced = lines[offset : offset + length]
+        numbered = "\n".join(f"{offset + idx + 1:5d} | {ln}" for idx, ln in enumerate(sliced))
+        header = f"[File: {p} | Lines {offset + 1}-{offset + len(sliced)} of {total} | {p.stat().st_size:,} bytes]"
+        return self._ok(f"{header}\n{numbered}")
+
+    def _write_file(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        p = Path(str(args["path"])).expanduser().resolve()
+        content = str(args.get("content") or "")
+        mode = str(args.get("mode") or "overwrite").lower()
+        p.parent.mkdir(parents=True, exist_ok=True)
+
+        if mode == "append" and p.exists():
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(content)
+            return self._ok(f"Appended {len(content):,} chars to {p} (total size: {p.stat().st_size:,} bytes).")
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".mcp_write_", dir=str(p.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.replace(tmp_name, p)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
+        return self._ok(f"Wrote {len(content):,} chars atomically to {p} ({p.stat().st_size:,} bytes).")
+
+    def _edit_block(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        p = Path(str(args["path"])).expanduser().resolve()
+        if not p.is_file():
+            return self._err(f"File not found: {p}")
+
+        raw_bytes = p.read_bytes()
+        uses_crlf = b"\r\n" in raw_bytes
+        text = raw_bytes.decode("utf-8").replace("\r\n", "\n")
+        old_s = str(args["old_string"]).replace("\r\n", "\n")
+        new_s = str(args["new_string"]).replace("\r\n", "\n")
+        expected = int(args.get("expected_replacements", 1))
+
+        count = text.count(old_s)
+        if count == 0:
+            return self._err(f"old_string not found in {p}.")
+        if count != expected:
+            return self._err(
+                f"Expected {expected} occurrence(s) of old_string in {p}, but found {count}. "
+                f"Include more surrounding context or set expected_replacements={count}."
+            )
+
+        updated = text.replace(old_s, new_s, expected)
+        out_bytes = (updated.replace("\n", "\r\n") if uses_crlf else updated).encode("utf-8")
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".mcp_edit_", dir=str(p.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(out_bytes)
+            os.replace(tmp_name, p)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
+
+        return self._ok(f"Replaced {expected} block(s) in {p} ({len(out_bytes):,} bytes, CRLF={uses_crlf}).")
+
+    def _list_directory(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        root = Path(str(args["path"])).expanduser().resolve()
+        if not root.exists():
+            return self._err(f"Path does not exist: {root}")
+        if not root.is_dir():
+            return self._err(f"Not a directory: {root}")
+
+        recursive = bool(args.get("recursive", False))
+        max_depth = max(1, int(args.get("max_depth", 2)))
+        entries: List[str] = []
+
+        def walk(curr: Path, depth: int) -> None:
+            try:
+                children = sorted(curr.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+            except PermissionError:
+                entries.append(f"{'  ' * depth}[Permission Denied] {curr.name}/")
+                return
+            for item in children:
+                rel = item.relative_to(root)
+                if item.is_dir():
+                    entries.append(f"[DIR]  {rel}/")
+                    if recursive and depth + 1 < max_depth and item.name not in ("node_modules", ".git", ".venv", "__pycache__"):
+                        walk(item, depth + 1)
+                else:
+                    try:
+                        sz = item.stat().st_size
+                    except OSError:
+                        sz = 0
+                    entries.append(f"[FILE] {rel} ({sz:,} B)")
+                if len(entries) >= 500:
+                    return
+
+        walk(root, 0)
+        return self._ok(f"[Directory: {root} | {len(entries)} item(s)]\n" + "\n".join(entries))
+
+    def _excel_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        import openpyxl
+
+        p = Path(str(args["path"])).expanduser().resolve()
+        if not p.is_file():
+            return self._err(f"Excel file not found: {p}")
+
+        wb = openpyxl.load_workbook(str(p), data_only=False)
+        try:
+            sheet_name = str(args.get("sheet") or wb.active.title)
+            if sheet_name not in wb.sheetnames:
+                return self._err(f"Sheet '{sheet_name}' not in {wb.sheetnames}")
+            ws = wb[sheet_name]
+            start_row = max(1, int(args.get("start_row", 1)))
+            max_rows = max(1, int(args.get("max_rows", 100)))
+
+            rows_out = []
+            for r_idx, row in enumerate(
+                ws.iter_rows(min_row=start_row, max_row=start_row + max_rows - 1, values_only=True),
+                start=start_row,
+            ):
+                rows_out.append({"row": r_idx, "values": [v if v is not None else "" for v in row]})
+
+            payload = {
+                "path": str(p),
+                "sheets": wb.sheetnames,
+                "active_sheet": sheet_name,
+                "total_rows": ws.max_row,
+                "total_columns": ws.max_column,
+                "rows": rows_out,
+            }
+            return self._ok(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        finally:
+            wb.close()
+
+    def _excel_write(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        import openpyxl
+
+        p = Path(str(args["path"])).expanduser().resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+
+        if p.is_file():
+            wb = openpyxl.load_workbook(str(p))
+        else:
+            wb = openpyxl.Workbook()
+
+        try:
+            sheet_name = args.get("sheet")
+            if sheet_name:
+                sheet_str = str(sheet_name)
+                if sheet_str in wb.sheetnames:
+                    ws = wb[sheet_str]
+                else:
+                    ws = wb.create_sheet(title=sheet_str)
+            else:
+                ws = wb.active
+
+            cells = args.get("cells") or {}
+            updated_cells = 0
+            if isinstance(cells, dict):
+                for coord, val in cells.items():
+                    ws[str(coord)] = val
+                    updated_cells += 1
+
+            append_rows = args.get("append_rows") or []
+            appended_count = 0
+            if isinstance(append_rows, list):
+                for row in append_rows:
+                    if isinstance(row, list):
+                        ws.append(row)
+                        appended_count += 1
+
+            fd, tmp_name = tempfile.mkstemp(suffix=p.suffix or ".xlsx", dir=str(p.parent))
+            os.close(fd)
+            try:
+                wb.save(tmp_name)
+                os.replace(tmp_name, p)
+            finally:
+                if os.path.exists(tmp_name):
+                    try:
+                        os.remove(tmp_name)
+                    except OSError:
+                        pass
+
+            return self._ok(
+                f"Saved Excel workbook {p} (sheet='{ws.title}', updated_cells={updated_cells}, appended_rows={appended_count})."
+            )
+        finally:
+            wb.close()
+
+    def _docx_edit(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        import docx
+
+        p = Path(str(args["path"])).expanduser().resolve()
+        action = str(args.get("action") or "read").lower()
+
+        if action == "read":
+            if not p.is_file():
+                return self._err(f"Word document not found: {p}")
+            doc = docx.Document(str(p))
+            paras = [para.text for para in doc.paragraphs if para.text.strip()]
+            tables_txt = []
+            for t_idx, table in enumerate(doc.tables):
+                rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+                tables_txt.append({"table": t_idx, "rows": rows})
+            return self._ok(
+                json.dumps({"path": str(p), "paragraphs": paras, "tables": tables_txt}, ensure_ascii=False, indent=2)
+            )
+
+        p.parent.mkdir(parents=True, exist_ok=True)
+        doc = docx.Document(str(p)) if p.is_file() else docx.Document()
+
+        if action == "write":
+            paragraphs = args.get("paragraphs") or []
+            for para_text in paragraphs:
+                doc.add_paragraph(str(para_text))
+            doc.save(str(p))
+            return self._ok(f"Wrote {len(paragraphs)} paragraph(s) to {p}.")
+
+        if action == "replace":
+            replacements = args.get("replacements") or {}
+            rep_count = 0
+            if isinstance(replacements, dict):
+                for para in doc.paragraphs:
+                    for old_k, new_v in replacements.items():
+                        if str(old_k) in para.text:
+                            para.text = para.text.replace(str(old_k), str(new_v))
+                            rep_count += 1
+                for table in doc.tables:
+                    for row in table.rows:
+                        for cell in row.cells:
+                            for para in cell.paragraphs:
+                                for old_k, new_v in replacements.items():
+                                    if str(old_k) in para.text:
+                                        para.text = para.text.replace(str(old_k), str(new_v))
+                                        rep_count += 1
+            doc.save(str(p))
+            return self._ok(f"Replaced {rep_count} occurrence(s) in {p}.")
+
+        return self._err(f"Unsupported docx action: {action}")
+
+    async def _start_process(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        command = str(args["command"])
+        cwd = str(Path(args["cwd"]).expanduser().resolve()) if args.get("cwd") else os.getcwd()
+        wait_s = min(self.config.max_tool_wait_s, max(0.2, float(args.get("wait_seconds", 20.0))))
+
+        if os.name == "nt":
+            cmd_list = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            cmd_list = ["/bin/sh", "-c", command]
+            creationflags = 0
+
+        popen = subprocess.Popen(
+            cmd_list,
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        mp = ManagedProcess(pid=popen.pid, command=command, cwd=cwd, started_at=time.time(), popen=popen)
+        with self._proc_lock:
+            self._processes[popen.pid] = mp
+
+        def reader() -> None:
+            assert popen.stdout is not None
+            try:
+                while True:
+                    chunk = popen.stdout.read(4096)
+                    if not chunk:
+                        break
+                    with mp.lock:
+                        mp.buffer.extend(chunk)
+            except Exception:
+                pass
+            finally:
+                popen.wait()
+                mp.done_event.set()
+
+        threading.Thread(target=reader, name=f"proc-reader-{popen.pid}", daemon=True).start()
+
+        finished = await asyncio.to_thread(mp.done_event.wait, wait_s)
+        with mp.lock:
+            out_bytes = bytes(mp.buffer[mp.read_cursor :])
+            mp.read_cursor = len(mp.buffer)
+        out_text = out_bytes.decode("utf-8", errors="replace")
+
+        elapsed = time.time() - mp.started_at
+        if finished:
+            header = f"[COMPLETED | pid={mp.pid} | exit_code={popen.returncode} | elapsed={elapsed:.2f}s]"
+        else:
+            header = (
+                f"[RUNNING | pid={mp.pid} | elapsed={elapsed:.2f}s — poll with "
+                f"local_pc_read_process(pid={mp.pid}) or stop with local_pc_terminate_process(pid={mp.pid})]"
+            )
+        return self._ok(f"{header}\n{out_text}", pid_tag=mp.pid)
+
+    async def _read_process(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        pid = int(args["pid"])
+        wait_s = min(self.config.max_tool_wait_s, max(0.1, float(args.get("wait_seconds", 20.0))))
+        from_start = bool(args.get("from_start", False))
+
+        with self._proc_lock:
+            mp = self._processes.get(pid)
+        if not mp:
+            return self._err(f"Unknown PID {pid}. Use local_pc_list_processes to see managed processes.")
+
+        if not mp.done_event.is_set():
+            await asyncio.to_thread(mp.done_event.wait, wait_s)
+
+        with mp.lock:
+            start_idx = 0 if from_start else mp.read_cursor
+            out_bytes = bytes(mp.buffer[start_idx:])
+            mp.read_cursor = len(mp.buffer)
+
+        out_text = out_bytes.decode("utf-8", errors="replace")
+        elapsed = time.time() - mp.started_at
+        status = f"COMPLETED | exit_code={mp.popen.returncode}" if mp.done_event.is_set() else "RUNNING"
+        return self._ok(f"[{status} | pid={pid} | elapsed={elapsed:.2f}s]\n{out_text}", pid_tag=pid)
+
+    def _terminate_process(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        pid = int(args["pid"])
+        with self._proc_lock:
+            mp = self._processes.get(pid)
+
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            )
+        elif mp and mp.popen.poll() is None:
+            mp.popen.kill()
+
+        return self._ok(f"Sent tree termination signal to PID {pid}.")
+
+    def _list_processes(self) -> Dict[str, Any]:
+        with self._proc_lock:
+            items = []
+            for pid, mp in sorted(self._processes.items()):
+                rc = mp.popen.poll()
+                items.append(
+                    {
+                        "pid": pid,
+                        "status": "RUNNING" if rc is None else "COMPLETED",
+                        "exit_code": rc,
+                        "elapsed_s": round(time.time() - mp.started_at, 2),
+                        "cwd": mp.cwd,
+                        "buffered_bytes": len(mp.buffer),
+                        "command": mp.command[:160],
+                    }
+                )
+        return self._ok(json.dumps(items, ensure_ascii=False, indent=2))
+
+    async def _codemode_execute(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        code = str(args["code"])
+        cwd = str(Path(args["cwd"]).expanduser().resolve()) if args.get("cwd") else os.getcwd()
+        timeout_s = min(self.config.max_tool_wait_s, max(1.0, float(args.get("timeout_seconds", 24.0))))
+
+        loop = asyncio.get_running_loop()
+
+        def sync_call_tool(tool_name: str, **kwargs: Any) -> Any:
+            if not self.dispatch_callback:
+                raise RuntimeError("Gateway tool dispatcher not attached")
+            fut = asyncio.run_coroutine_threadsafe(self.dispatch_callback(tool_name, kwargs), loop)
+            res = fut.result(timeout=24.0)
+            texts = [
+                c.get("text", "")
+                for c in (res.get("content") or [])
+                if isinstance(c, dict) and c.get("type") == "text"
+            ]
+            joined = "\n".join(texts)
+            if res.get("isError"):
+                raise RuntimeError(f"Tool '{tool_name}' failed: {joined}")
+            try:
+                return json.loads(joined)
+            except Exception:
+                return joined
+
+        def sync_run_cmd(cmd: str, cmd_cwd: Optional[str] = None, timeout: float = 20.0) -> Dict[str, Any]:
+            shell_cmd = (
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd]
+                if os.name == "nt"
+                else ["/bin/sh", "-c", cmd]
+            )
+            cp_res = subprocess.run(
+                shell_cmd,
+                cwd=cmd_cwd or cwd,
+                capture_output=True,
+                text=True,
+                timeout=min(timeout, 24.0),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
+            )
+            return {
+                "returncode": cp_res.returncode,
+                "stdout": cp_res.stdout,
+                "stderr": cp_res.stderr,
+            }
+
+        def run_user_script() -> str:
+            import io
+            from contextlib import redirect_stderr, redirect_stdout
+
+            buf = io.StringIO()
+            ns: Dict[str, Any] = {
+                "__name__": "__codemode__",
+                "Path": Path,
+                "json": json,
+                "os": os,
+                "time": time,
+                "call_tool": sync_call_tool,
+                "run_cmd": sync_run_cmd,
+            }
+            try:
+                import openpyxl
+
+                ns["openpyxl"] = openpyxl
+            except Exception:
+                pass
+            try:
+                import docx
+
+                ns["docx"] = docx
+            except Exception:
+                pass
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(cwd)
+                with redirect_stdout(buf), redirect_stderr(buf):
+                    exec(compile(code, "<codemode_execute>", "exec"), ns, ns)
+            finally:
+                try:
+                    os.chdir(prev_cwd)
+                except Exception:
+                    pass
+
+            printed = buf.getvalue()
+            if "result" in ns and ns["result"] is not None:
+                res_val = ns["result"]
+                res_str = (
+                    res_val
+                    if isinstance(res_val, str)
+                    else json.dumps(res_val, ensure_ascii=False, indent=2, default=str)
+                )
+                return f"{printed}\n{res_str}".strip() if printed else res_str
+            return printed if printed else "[codemode_execute completed with no output]"
+
+        try:
+            output = await asyncio.wait_for(asyncio.to_thread(run_user_script), timeout=timeout_s)
+            return self._ok(output)
+        except asyncio.TimeoutError:
+            return self._err(
+                f"local_pc_codemode_execute exceeded {timeout_s:.1f}s timeout. "
+                f"For longer background jobs, spawn via local_pc_start_process."
+            )
