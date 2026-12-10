@@ -309,9 +309,13 @@ const processSingleTargetElement = (
 
   const result = renderFunctionCall(element as HTMLPreElement, { current: false }, isSiteGenerating);
   if (result) {
-    const renderedCard = renderedFunctionBlocks.get(blockId);
-    if (!renderedCard || !renderedCard.classList.contains('function-complete')) {
-      monitorNode(element, blockId);
+    const actualBlockId = element.getAttribute('data-block-id') || blockId;
+    const renderedCard = renderedFunctionBlocks.get(actualBlockId);
+    const allComplete =
+      Boolean(renderedCard?.classList.contains('function-complete')) &&
+      (!element.hasAttribute('data-mcp-multi') || element.getAttribute('data-mcp-all-complete') === 'true');
+    if (!allComplete) {
+      monitorNode(element, actualBlockId);
     }
     return { rendered: true, deferredCall: false };
   }

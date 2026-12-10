@@ -399,20 +399,74 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
     block.setAttribute('data-block-id', blockId);
     
 
-    // Parse the function result content
-    let resultContent = '';
+    // Parse one or more function_result blocks (coalesced multi-call batches emit N blocks)
     try {
-      // Extract content between function_result tags
-      const resultMatch = content.match(/<function_result[^>]*>([\s\S]*?)<\/function_result>/);
-      if (resultMatch && resultMatch[1]) {
-        resultContent = resultMatch[1].trim();
+      const multiRegex = new RegExp('<function_result\\b([^>]*)>([\\s\\S]*?)<\/function_result>', 'g');
+      const allMatches = Array.from(content.matchAll(multiRegex));
+
+      const firstResultIdx = content.indexOf('<function_result');
+      let leadingUserText = '';
+      if (firstResultIdx > 0) {
+        leadingUserText = content
+          .slice(0, firstResultIdx)
+          .replace(/(?:^|\n)\s*---\s*$/, '')
+          .trim();
       }
 
-      // Extract call_id if available
-      const callIdMatch = content.match(/call_id="([^"]*)"/);
-      const callId = callIdMatch ? callIdMatch[1] : '';
+      if (allMatches.length > 1) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'mcp-multi-function-results';
+        wrapper.style.display = 'flex';
+        wrapper.style.flexDirection = 'column';
+        wrapper.style.gap = '6px';
+        wrapper.style.width = '100%';
 
-      // Create configuration for expandable block
+        if (leadingUserText) {
+          const textDiv = document.createElement('div');
+          textDiv.className = 'system-message-user-text';
+          textDiv.textContent = leadingUserText;
+          wrapper.appendChild(textDiv);
+        }
+
+        allMatches.forEach((m, idx) => {
+          const [, rawAttrs = '', rawBody = ''] = m;
+          const itemContent = rawBody.trim();
+          const idMatch = rawAttrs.match(/\bcall_id\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+          const [, dqId, sqId] = idMatch || [];
+          const itemCallId = dqId ?? sqId ?? '';
+          const itemBlockId = idx === 0 ? blockId : `${blockId}-r${idx}`;
+
+          const config: ExpandableConfig = {
+            blockId: itemBlockId,
+            className: 'function-result-container',
+            headerText: 'Tool result',
+            expandTitle: 'Expand function result',
+            collapseTitle: 'Collapse function result',
+            callId: itemCallId,
+          };
+
+          const contentArea = createThemedContentArea('param-value function-result-content');
+          renderFunctionResultContent(itemContent, contentArea);
+          const card = createExpandableBlock(config, contentArea);
+          renderedFunctionResults.set(itemBlockId, card);
+          wrapper.appendChild(card);
+        });
+
+        replaceBlockContent(block, wrapper);
+        return true;
+      }
+
+      let resultContent = '';
+      const [singleMatch] = allMatches;
+      if (singleMatch) {
+        const [, , rawBody = ''] = singleMatch;
+        resultContent = rawBody.trim();
+      }
+
+      const callIdMatch = content.match(/\bcall_id\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+      const [, dqCallId, sqCallId] = callIdMatch || [];
+      const callId = dqCallId ?? sqCallId ?? '';
+
       const config: ExpandableConfig = {
         blockId,
         className: 'function-result-container',
@@ -422,17 +476,22 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
         callId,
       };
 
-      // Create content area and render content
       const contentArea = createThemedContentArea('param-value function-result-content');
       renderFunctionResultContent(resultContent, contentArea);
 
-      // Create the complete expandable block
       const resultContainer = createExpandableBlock(config, contentArea);
 
-      // Replace the original block with our rendered version
-      replaceBlockContent(block, resultContainer);
+      if (leadingUserText) {
+        const wrapper = document.createElement('div');
+        const textDiv = document.createElement('div');
+        textDiv.className = 'system-message-user-text';
+        textDiv.textContent = leadingUserText;
+        wrapper.append(textDiv, resultContainer);
+        replaceBlockContent(block, wrapper);
+      } else {
+        replaceBlockContent(block, resultContainer);
+      }
 
-      // Store the rendered block for future reference
       renderedFunctionResults.set(blockId, resultContainer);
 
       return true;

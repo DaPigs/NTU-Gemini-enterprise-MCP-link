@@ -102,6 +102,7 @@ export class AutomationService {
   // We submit ONCE after the whole batch settles instead of once per result.
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
+  private pendingInserts = 0;
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -207,6 +208,11 @@ export class AutomationService {
     const detail = event.detail;
     logger.debug('[AutomationService] Tool execution complete event received:', detail);
 
+    const trackInsertGate = !detail.skipAutoInsertCheck;
+    if (trackInsertGate) {
+      this.pendingInserts++;
+    }
+
     try {
       // Get current automation state from user preferences
       const automationState = await this.getAutomationState();
@@ -244,6 +250,10 @@ export class AutomationService {
 
     } catch (error) {
       logger.error('[AutomationService] Error handling tool execution complete:', error);
+    } finally {
+      if (trackInsertGate) {
+        this.pendingInserts = Math.max(0, this.pendingInserts - 1);
+      }
     }
   }
 
@@ -445,6 +455,7 @@ export class AutomationService {
     const check = () => {
       const running = !!querySelectorDeep('.function-block.exec-running');
       const pending = ((window as any).__mcpExecPending || 0) > 0;
+      const inserting = this.pendingInserts > 0;
       const streaming = !!querySelectorDeep('.function-block.function-loading') || !!(window as any).mcpAdapter?.isGenerating?.();
 
       // Expected-vs-done: a card is "done" once its result body is rendered.
@@ -475,7 +486,7 @@ export class AutomationService {
       // ponytail: hard cap so a stuck spinner / un-run manual card can't hold the reply hostage
       const deferredTooLong = Date.now() - this.submitDeferStart > 60000;
 
-      if ((running || pending || streaming || resultsPending) && !deferredTooLong) {
+      if ((running || pending || inserting || streaming || resultsPending) && !deferredTooLong) {
         this.pendingSubmitTimer = window.setTimeout(check, 500);
         return;
       }

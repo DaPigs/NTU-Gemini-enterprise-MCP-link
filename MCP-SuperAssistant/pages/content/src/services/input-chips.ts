@@ -73,8 +73,9 @@ function labelFor(source: ChipSource | undefined, text: string): string {
     case 'instructions':
       return 'MCP Instructions';
     case 'tool-result': {
-      const m = text.match(/<function_result call_id="(\d+)"/);
-      return m ? `Tool result #${m[1]}` : 'Tool result';
+      const m = text.match(new RegExp('<function_result\\s+call_id="([^"]+)"'));
+      const [, cid] = m || [];
+      return cid ? `Tool result #${cid}` : 'Tool result';
     }
     case 'capture': {
       const m = text.match(/^Page: (.+)$/m);
@@ -93,8 +94,9 @@ function labelFor(source: ChipSource | undefined, text: string): string {
       ) {
         return 'MCP Instructions';
       }
-      const fr = text.match(/<function_result call_id="(\d+)"/);
-      if (fr) return `Tool result #${fr[1]}`;
+      const fr = text.match(new RegExp('<function_result\\s+call_id="([^"]+)"'));
+      const [, frCid] = fr || [];
+      if (frCid) return `Tool result #${frCid}`;
       const tabs = text.match(/^Attached (\d+) browser tabs?/);
       if (tabs) return `${tabs[1]} browser tab${tabs[1] === '1' ? '' : 's'}`;
       return 'Injected text';

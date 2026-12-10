@@ -66,6 +66,12 @@ export const parseXmlParametersWithDomParser = (
   const repaired = xmlCandidate.replace(
     /<parameter\b([^>]*)>([\s\S]*?)<\/parameter>/g,
     (full, attrs, inner: string) => {
+      const trimmedInner = inner.trim();
+      if (trimmedInner.startsWith('<![CDATA[') && trimmedInner.endsWith(']]>')) {
+        const cdataBody = trimmedInner.slice(9, -3);
+        const safeBody = cdataBody.replace(/]]>/g, ']]]]><![CDATA[>');
+        return `<parameter${attrs}><![CDATA[${safeBody}]]></parameter>`;
+      }
       if (inner.includes('<![CDATA[')) return full;
       const safeCdata = inner.replace(/]]>/g, ']]]]><![CDATA[>');
       return `<parameter${attrs}><![CDATA[${safeCdata}]]></parameter>`;

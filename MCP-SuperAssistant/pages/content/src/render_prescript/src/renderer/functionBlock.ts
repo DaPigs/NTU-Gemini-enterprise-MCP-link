@@ -1,5 +1,12 @@
 import { CONFIG } from '../core/config';
-import { containsFunctionCalls, extractLanguageTag, parseXmlParametersWithDomParser } from '../parser/index';
+import {
+  containsFunctionCalls,
+  extractLanguageTag,
+  parseXmlParametersWithDomParser,
+  splitXMLFunctionSegments,
+  analyzeXMLSegment,
+  parseInvokeTagAttributes,
+} from '../parser/index';
 import { safelySetContent, querySelectorDeep, querySelectorAllDeep, ensureShadowRootStyles } from '../utils/index';
 import {
   addRawXmlToggle,
@@ -296,12 +303,10 @@ const CacheUtils = {
       };
     }
 
-    const invokeMatch = REGEX_CACHE.invokeMatch.exec(rawContent);
-    const functionName = invokeMatch ? invokeMatch[1] : 'function';
+    const parsedInvoke = parseInvokeTagAttributes(rawContent);
+    const functionName = parsedInvoke.name || 'function';
     const callId =
-      invokeMatch && invokeMatch[2]
-        ? invokeMatch[2]
-        : `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      parsedInvoke.callId || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 
     const parameters: Record<string, string> = {};
     const domParsed = rawContent.includes('</invoke>') ? parseXmlParametersWithDomParser(rawContent) : null;
@@ -1312,12 +1317,43 @@ if (typeof window !== 'undefined') {
  * segment string, so each call gets its own name/call_id/params, execute button
  * and auto-exec. Card 0 reuses the base blockId for rendering/execution continuity.
  */
+const extractXMLDisplayParameters = (rawContent: string): Record<string, string> => {
+  const parameters: Record<string, string> = {};
+  const domParsed = rawContent.includes('</invoke') ? parseXmlParametersWithDomParser(rawContent) : null;
+  if (domParsed && domParsed.length > 0) {
+    for (const item of domParsed) {
+      parameters[item.name] = item.value;
+    }
+    return parameters;
+  }
+
+  REGEX_CACHE.paramStartRegex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = REGEX_CACHE.paramStartRegex.exec(rawContent)) !== null) {
+    const [fullOpen, paramName] = match;
+    const startIndex = match.index + fullOpen.length;
+    const endTagIndex = rawContent.indexOf(REGEX_CACHE.endParameterTag, startIndex);
+    let extractedValue =
+      endTagIndex !== -1 ? rawContent.substring(startIndex, endTagIndex) : rawContent.substring(startIndex);
+    const cdataMatch = REGEX_CACHE.cdataMatch.exec(extractedValue);
+    if (cdataMatch) {
+      const [, cdataBody] = cdataMatch;
+      extractedValue = cdataBody;
+    } else {
+      extractedValue = extractedValue.trim();
+    }
+    parameters[paramName] = extractedValue;
+  }
+  return parameters;
+};
+
 const renderCard = (
   block: HTMLPreElement,
   cardId: string,
   cardContent: string,
   cardInfo: { functionName: string | null; callId: string | null; description: string | null; isComplete: boolean },
   isPreExistingIncomplete: boolean,
+  format: 'json' | 'antml' = 'json',
 ): void => {
   const isComplete = cardInfo.isComplete;
 
@@ -1339,7 +1375,8 @@ const renderCard = (
   const functionName = cardInfo.functionName || 'function';
   const callId = cardInfo.callId || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const description = cardInfo.description;
-  const partialParameters = extractJSONParameters(rawContent);
+  const partialParameters: Record<string, any> =
+    format === 'json' ? extractJSONParameters(rawContent) : extractXMLDisplayParameters(rawContent);
 
   const blockDiv = existingDiv || DOMUtils.createElement<HTMLDivElement>('div');
 
@@ -1480,7 +1517,8 @@ const renderCard = (
 
   let completeParameters: Record<string, any> | null = null;
   if (isComplete) {
-    completeParameters = extractJSONParameters(rawContent);
+    completeParameters =
+      format === 'json' ? extractJSONParameters(rawContent) : extractFunctionParameters(rawContent);
     if (blockDiv.classList.contains('auto-expanded')) {
       AutoExpandUtils.scheduleAutoCollapse(blockDiv, 1500);
     }
@@ -1517,7 +1555,10 @@ const renderCard = (
     }
 
     if (!blockDiv.querySelector('.execute-button')) {
-      if (!completeParameters) completeParameters = extractJSONParameters(rawContent);
+      if (!completeParameters) {
+        completeParameters =
+          format === 'json' ? extractJSONParameters(rawContent) : extractFunctionParameters(rawContent);
+      }
       // Pass the SEGMENT string so the button parses its own name/callId/params.
       addExecuteButton(buttonContainer!, rawContent);
 
@@ -1618,14 +1659,22 @@ export const renderFunctionCall = (
   }
 
   const existingFunctionBlock = renderedFunctionBlocks.get(blockId) || findFunctionBlockById(blockId, blockRootNode);
-  // AND with the whole-block completion (now count-based) so a multi-call block whose
-  // FIRST card completed but whose later cards are still streaming is not frozen.
-  // For single-call blocks this is unchanged: the completing render still runs (the
-  // div is not yet .function-complete at that point), later renders skip.
+  const rawBlockText = getBlockText(block);
+  const currentSegmentCount =
+    functionInfo.detectedBlockType === 'json'
+      ? splitJSONFunctionSegments(rawBlockText).length
+      : functionInfo.detectedBlockType === 'antml'
+        ? splitXMLFunctionSegments(rawBlockText).length
+        : 1;
+  const renderedMultiCount = Number(block.getAttribute('data-mcp-multi') || '0');
+  const allMultiCardsComplete =
+    currentSegmentCount <= 1 ||
+    (block.getAttribute('data-mcp-all-complete') === 'true' && renderedMultiCount === currentSegmentCount);
   if (
     existingFunctionBlock &&
     existingFunctionBlock.classList.contains('function-complete') &&
-    functionInfo.isComplete
+    functionInfo.isComplete &&
+    allMultiCardsComplete
   ) {
     if (CONFIG.debug) logger.debug(`Skipping render for completed block ${blockId}`);
     return false;
@@ -1634,19 +1683,39 @@ export const renderFunctionCall = (
   const preExistingIncompleteBlocks = (window as any).preExistingIncompleteBlocks || new Set<string>();
   const isPreExistingIncomplete = preExistingIncompleteBlocks.has(blockId);
 
-  // Multi-call block (jsonl only): one message may carry several function-call
-  // groups. Render one card per group and stop; the single-card path below stays
-  // byte-identical for XML and single-group JSON (this branch is never entered there).
-  if (functionInfo.detectedBlockType === 'json') {
-    const rawContentForSplit = getBlockText(block);
-    const segments = splitJSONFunctionSegments(rawContentForSplit);
+  // Multi-call block (JSONL or multi-invoke XML): render one independent card per segment
+  if (functionInfo.detectedBlockType === 'json' || functionInfo.detectedBlockType === 'antml') {
+    const isJson = functionInfo.detectedBlockType === 'json';
+    const segments = isJson
+      ? splitJSONFunctionSegments(rawBlockText)
+      : splitXMLFunctionSegments(rawBlockText);
     if (segments.length > 1) {
       processedElements.add(block);
       block.setAttribute('data-block-id', blockId);
+      block.setAttribute('data-mcp-multi', String(segments.length));
+      let everyCardComplete = Boolean(functionInfo.isComplete);
       segments.forEach((seg, i) => {
         const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        renderCard(block, cardId, seg, analyzeJSONSegment(seg), isPreExistingIncomplete);
+        const cardInfo = isJson
+          ? analyzeJSONSegment(seg)
+          : analyzeXMLSegment(seg, !functionInfo.isComplete);
+        if (!cardInfo.isComplete) {
+          everyCardComplete = false;
+        }
+        renderCard(
+          block,
+          cardId,
+          seg,
+          cardInfo,
+          isPreExistingIncomplete,
+          isJson ? 'json' : 'antml',
+        );
       });
+      if (everyCardComplete) {
+        block.setAttribute('data-mcp-all-complete', 'true');
+      } else {
+        block.removeAttribute('data-mcp-all-complete');
+      }
       return true;
     }
   }

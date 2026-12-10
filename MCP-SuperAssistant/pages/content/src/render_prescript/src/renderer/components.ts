@@ -1,4 +1,5 @@
 import { CONFIG } from '../core/config';
+import { parseInvokeTagAttributes } from '../parser/functionParser';
 import { safelySetContent, scheduleWork, querySelectorDeep } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
 import { checkAndDisplayFunctionHistory, createHistoryPanel, updateHistoryPanel } from './functionHistory';
@@ -341,8 +342,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     }
 
     // Extract call_id from XML using pre-compiled regex
-    const callIdMatch = INVOKE_REGEX.exec(rawContent);
-    callId = callIdMatch?.[2] || `call-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const { callId: parsedXmlCallId } = parseInvokeTagAttributes(rawContent);
+    callId = parsedXmlCallId || `call-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   }
 
   // If we couldn't extract a function name, don't add the button
@@ -580,9 +581,8 @@ const extractFunctionName = (rawContent: string): string | null => {
     return null;
   }
 
-  // XML format
-  const invokeMatch = rawContent.match(/<invoke name="([^"]+)"(?:\s+call_id="([^"]+)")?>/);
-  return invokeMatch && invokeMatch[1] ? invokeMatch[1] : null;
+  // XML format (attribute-order independent, CDATA-safe)
+  return parseInvokeTagAttributes(rawContent).name;
 };
 
 /**
