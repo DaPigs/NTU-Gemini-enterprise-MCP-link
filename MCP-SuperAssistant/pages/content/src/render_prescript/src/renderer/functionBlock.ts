@@ -1158,9 +1158,8 @@ const ParamElementUtils = {
             containIntrinsicSize: 'auto',
           });
         }, 100);
+        setTimeout(() => ParamElementUtils.checkAndApplyOverflow(paramValueElement), 200);
       }
-
-      setTimeout(() => ParamElementUtils.checkAndApplyOverflow(paramValueElement), 200);
     }
   },
 
@@ -1367,6 +1366,8 @@ const renderCard = (
   } else {
     if (!isComplete && !isPreExistingIncomplete) {
       blockDiv.classList.add('function-loading');
+    } else if (isComplete) {
+      blockDiv.classList.add('function-complete');
     }
   }
 
@@ -1468,9 +1469,13 @@ const renderCard = (
     // JSON param streams until this segment's function_call_end arrives.
     const isParamStreaming = !isComplete;
     const paramId = `${cardId}-${paramName}`;
-    PerformanceUtils.batchStreamingUpdate(paramId, () => {
-      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, isParamStreaming);
-    });
+    if (isNewRender && !isParamStreaming) {
+      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, false);
+    } else {
+      PerformanceUtils.batchStreamingUpdate(paramId, () => {
+        createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, isParamStreaming);
+      });
+    }
   });
 
   let completeParameters: Record<string, any> | null = null;
@@ -1547,7 +1552,11 @@ const renderCard = (
 /**
  * Main function to render a function call block
  */
-export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { current: boolean }): boolean => {
+export const renderFunctionCall = (
+  block: HTMLPreElement,
+  isProcessingRef: { current: boolean },
+  isSiteGenerating?: boolean,
+): boolean => {
   // With the default ['pre', 'code'] targets a <code> inside a <pre> is a second target for the same
   // call; rendering both stacks duplicate cards (and the outer pre then re-parses the inner card's text).
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
@@ -1555,7 +1564,7 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   const blockRootNode = block.getRootNode();
   injectStreamingStyles(blockRootNode);
 
-  const functionInfo = containsFunctionCalls(block);
+  const functionInfo = containsFunctionCalls(block, isSiteGenerating);
 
   if (CONFIG.debug) {
     logger.debug('[Render] containsFunctionCalls result:', {
@@ -1727,6 +1736,8 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   } else {
     if (!functionInfo.isComplete && !isPreExistingIncomplete) {
       blockDiv.classList.add('function-loading');
+    } else if (functionInfo.isComplete) {
+      blockDiv.classList.add('function-complete');
     }
 
     if (tag || functionInfo.languageTag) {
@@ -1855,9 +1866,13 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
     }
 
     const paramId = `${blockId}-${paramName}`;
-    PerformanceUtils.batchStreamingUpdate(paramId, () => {
-      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, blockId, isNewRender, isParamStreaming);
-    });
+    if (isNewRender && !isParamStreaming) {
+      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, blockId, isNewRender, false);
+    } else {
+      PerformanceUtils.batchStreamingUpdate(paramId, () => {
+        createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, blockId, isNewRender, isParamStreaming);
+      });
+    }
   });
 
   // Handle completion and auto-execution

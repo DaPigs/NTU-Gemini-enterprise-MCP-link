@@ -81,7 +81,6 @@ const baseStyles = `
     font-family: var(--font-system);
     position: relative;
     transition: box-shadow var(--transition-normal), border-color var(--transition-normal);
-    transform: translate3d(0, 0, 0);
     contain: layout style;
     box-sizing: border-box;
     overflow: hidden;
@@ -126,12 +125,9 @@ const baseStyles = `
     line-height: 1.4;
     padding: 12px;
     margin-bottom: 0;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal);
     cursor: pointer;
     border-radius: var(--border-radius-md) var(--border-radius-md) 0 0;
-    will-change: transform, opacity, background-color;
-    transform: translate3d(0, 0, 0);
-    backface-visibility: hidden;
     box-sizing: border-box;
     overflow: hidden;
   }
@@ -145,8 +141,6 @@ const baseStyles = `
     min-width: 0; /* Allow text truncation */
     max-width: 100%;
     overflow: hidden;
-    will-change: transform;
-    transform: translate3d(0, 0, 0);
   }
   
   /* Right section of function header (expand button + call-id) */

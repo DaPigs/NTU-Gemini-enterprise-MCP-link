@@ -183,9 +183,15 @@ const handleFallbackSelector = (selector: string, elements: HTMLElement[]): void
 /**
  * Handle DOM changes by checking for new function results
  */
-// Runs inside the MutationObserver callback (before paint) so raw text is never shown.
+// Runs inside a microtask-coalesced pass (before paint) so hydration bursts don't rescan N times.
+let resultScanQueued = false;
 const handleDomChanges = (): void => {
-  processFunctionResults();
+  if (resultScanQueued) return;
+  resultScanQueued = true;
+  queueMicrotask(() => {
+    resultScanQueued = false;
+    processFunctionResults();
+  });
 };
 
 /**
@@ -216,13 +222,22 @@ export const startFunctionResultMonitoring = (): void => {
     let potentialFunctionResult = false;
 
     // Check if any mutation might contain a function result
-    for (const mutation of mutations) {
+    for (let i = 0; i < mutations.length; i++) {
+      const mutation = mutations[i];
+      const t = mutation.target;
+      const targetEl = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
+      if (targetEl && (targetEl.tagName === 'STYLE' || targetEl.closest('.function-block'))) {
+        continue;
+      }
+
       if (mutation.type === 'childList') {
-        for (const node of Array.from(mutation.addedNodes)) {
+        for (let j = 0; j < mutation.addedNodes.length; j++) {
+          const node = mutation.addedNodes[j];
           if (node.nodeType === Node.ELEMENT_NODE) {
             const element = node as Element;
+            if (element.tagName === 'STYLE' || element.classList.contains('function-block')) continue;
 
-            // Short-circuit; querySelector stops at the first match and textContent is read once.
+            // Short-circuit; querySelector stops at the first match and avoids reading textContent on huge subtrees.
             const matchesOrContains = (selector: string): boolean => {
               try {
                 return element.matches(selector) || element.querySelector(selector) !== null;
@@ -230,18 +245,21 @@ export const startFunctionResultMonitoring = (): void => {
                 return false;
               }
             };
-            const text = element.textContent || '';
-            if (
-              CONFIG.function_result_selector?.some(matchesOrContains) ||
-              text.includes('<function_result') ||
-              text.includes('</function_result>')
-            ) {
+            const matchedSelector = CONFIG.function_result_selector?.some(matchesOrContains);
+            if (matchedSelector) {
               potentialFunctionResult = true;
               shouldProcess = true;
               break;
             }
+            if (element.childElementCount === 0) {
+              const text = element.textContent || '';
+              if (text.includes('<function_result') || text.includes('</function_result>')) {
+                potentialFunctionResult = true;
+                shouldProcess = true;
+                break;
+              }
+            }
           } else if (node.nodeType === Node.TEXT_NODE) {
-            // Also check text nodes for function result patterns
             const textContent = node.textContent || '';
             if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
               potentialFunctionResult = true;
@@ -251,7 +269,6 @@ export const startFunctionResultMonitoring = (): void => {
           }
         }
       } else if (mutation.type === 'characterData') {
-        // Check if the characterData mutation might be adding function result content
         const textContent = mutation.target.textContent || '';
         if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
           potentialFunctionResult = true;

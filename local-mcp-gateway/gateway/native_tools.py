@@ -61,7 +61,10 @@ class NativeToolRegistry:
                     "properties": {
                         "path": {"type": "string", "description": "Absolute or relative file path."},
                         "offset": {"type": "integer", "description": "0-based starting line index (default 0)."},
-                        "length": {"type": "integer", "description": "Max lines to read (default 250)."},
+                        "length": {
+                            "type": "integer",
+                            "description": "Max lines to read (default 10000; capped cleanly at whole-line boundary within gateway output limit).",
+                        },
                         "encoding": {"type": "string", "description": "Text encoding (default utf-8)."},
                     },
                     "required": ["path"],
@@ -312,15 +315,39 @@ class NativeToolRegistry:
             return self._err(f"File not found: {p}")
         encoding = str(args.get("encoding") or "utf-8")
         offset = max(0, int(args.get("offset", 0)))
-        length = max(1, int(args.get("length", 250)))
+        length = max(1, int(args.get("length", 10000)))
 
+        file_size = p.stat().st_size
         text = p.read_text(encoding=encoding, errors="replace")
         lines = text.splitlines()
         total = len(lines)
+        if offset >= total:
+            return self._ok(f"[File: {p} | 0 lines returned (offset={offset}, total={total} lines) | {file_size:,} bytes]")
+
         sliced = lines[offset : offset + length]
-        numbered = "\n".join(f"{offset + idx + 1:5d} | {ln}" for idx, ln in enumerate(sliced))
-        header = f"[File: {p} | Lines {offset + 1}-{offset + len(sliced)} of {total} | {p.stat().st_size:,} bytes]"
-        return self._ok(f"{header}\n{numbered}")
+        max_bytes = max(4096, int(self.config.max_output_bytes))
+        # Reserve space for header + continuation notice so middleware does not middle-truncate paginated reads
+        line_budget = max(1024, max_bytes - 640)
+
+        numbered_lines: List[str] = []
+        used_bytes = 0
+        stopped_for_bytes = False
+        for idx, ln in enumerate(sliced):
+            formatted = f"{offset + idx + 1:5d} | {ln}"
+            line_bytes = len(formatted.encode("utf-8", errors="replace")) + (1 if numbered_lines else 0)
+            if numbered_lines and used_bytes + line_bytes > line_budget:
+                stopped_for_bytes = True
+                break
+            numbered_lines.append(formatted)
+            used_bytes += line_bytes
+
+        end_line = offset + len(numbered_lines)
+        header = f"[File: {p} | Lines {offset + 1}-{end_line} of {total} | {file_size:,} bytes]"
+        footer = ""
+        if end_line < total:
+            reason = f"{max_bytes:,}-byte output cap" if stopped_for_bytes else f"length={length} line limit"
+            footer = f"\n[Read paused at line {end_line} of {total} ({reason}) — call local_pc_read_file with offset={end_line} to continue]"
+        return self._ok(f"{header}\n" + "\n".join(numbered_lines) + footer)
 
     def _write_file(self, args: Dict[str, Any]) -> Dict[str, Any]:
         p = Path(str(args["path"])).expanduser().resolve()

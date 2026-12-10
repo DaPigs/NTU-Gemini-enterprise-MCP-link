@@ -3,6 +3,24 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('streamingObservers');
 
+const SKIP_SHADOW_HOSTS = new Set([
+  'md-ripple',
+  'md-focus-ring',
+  'md-elevation',
+  'md-icon',
+  'md-circular-progress',
+  'md-linear-progress',
+  'ucs-tooltip',
+  'svg',
+]);
+
+const SKIP_SHADOW_IDS = new Set([
+  'mcp-sidebar-shadow-host',
+  'ge-tool-log-host',
+  'mcp-input-chips-host',
+  'mcp-input-chips-overlay',
+]);
+
 const queryDeepInStream = <T extends Element = HTMLElement>(selector: string, contextNode?: Node | null): T | null => {
   if (contextNode) {
     const root = contextNode.getRootNode();
@@ -18,8 +36,10 @@ const queryDeepInStream = <T extends Element = HTMLElement>(selector: string, co
   const walk = (r: Document | ShadowRoot): T | null => {
     const hit = r.querySelector<T>(selector);
     if (hit) return hit;
-    for (const el of Array.from(r.querySelectorAll('*'))) {
-      if (el.shadowRoot && el.id !== 'mcp-sidebar-shadow-host') {
+    const elements = r.querySelectorAll('*');
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (el.shadowRoot && !SKIP_SHADOW_IDS.has(el.id) && !SKIP_SHADOW_HOSTS.has(el.localName)) {
         const sub = walk(el.shadowRoot);
         if (sub) return sub;
       }
@@ -221,7 +241,15 @@ const scheduleOptimizedRender = (blockId: string, target: HTMLElement): void => 
  * @param blockId ID of the function block
  */
 export const monitorNode = (node: HTMLElement, blockId: string): void => {
-  if (streamingObservers.has(blockId)) return;
+  if (streamingObservers.has(blockId) || completedStreams.has(blockId)) return;
+
+  // Already-complete historical cards do not need per-block streaming MutationObservers or 1s poll timers
+  const existingCard = queryDeepInStream(`.function-block[data-block-id="${blockId}"]`, node);
+  if (existingCard?.classList.contains('function-complete')) {
+    completedStreams.set(blockId, true);
+    node.setAttribute('data-monitored-node', blockId);
+    return;
+  }
 
   const content = node.textContent?.substring(0, 100) || '';
   const isJSON = content.includes('"type"');
@@ -249,6 +277,18 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     // Stop checking completed blocks so intervals don't accumulate in long chats
     if (completedStreams.has(blockId)) {
       clearInterval(periodicChecker);
+      return;
+    }
+
+    const card = queryDeepInStream(`.function-block[data-block-id="${blockId}"]`, node);
+    if (card?.classList.contains('function-complete')) {
+      completedStreams.set(blockId, true);
+      clearInterval(periodicChecker);
+      const obs = streamingObservers.get(blockId);
+      if (obs) {
+        obs.disconnect();
+        streamingObservers.delete(blockId);
+      }
       return;
     }
 

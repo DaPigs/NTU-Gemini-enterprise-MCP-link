@@ -32,9 +32,9 @@ class GatewayConfig:
     host: str = "127.0.0.1"
     port: int = 3006
     log_dir: Path = field(default_factory=lambda: Path(r"C:\temp\mcp_logs"))
-    max_output_bytes: int = 12 * 1024
-    head_bytes: int = 4 * 1024
-    tail_bytes: int = 8 * 1024
+    max_output_bytes: int = 512 * 1024
+    head_bytes: int = 128 * 1024
+    tail_bytes: int = 384 * 1024
     max_tool_wait_s: float = 25.0
     venv_python: str = ""
     node_exe: str = "node"
@@ -63,6 +63,9 @@ def load_gateway_config() -> GatewayConfig:
 
     host = os.environ.get("MCP_GATEWAY_HOST", "127.0.0.1")
     port = int(os.environ.get("MCP_GATEWAY_PORT", "3006"))
+    max_output_bytes = max(4096, int(os.environ.get("MCP_MAX_OUTPUT_BYTES", str(512 * 1024))))
+    head_bytes = max(1024, max_output_bytes // 4)
+    tail_bytes = max(2048, max_output_bytes - head_bytes)
     log_dir_str = os.environ.get("MCP_LOG_DIR") or manifest.get("logDir") or (
         r"C:\temp\mcp_logs" if os.name == "nt" else "/tmp/mcp_logs"
     )
@@ -137,6 +140,9 @@ def load_gateway_config() -> GatewayConfig:
         host=host,
         port=port,
         log_dir=log_dir,
+        max_output_bytes=max_output_bytes,
+        head_bytes=head_bytes,
+        tail_bytes=tail_bytes,
         venv_python=venv_python,
         node_exe=node_exe,
         downstream_specs=specs,

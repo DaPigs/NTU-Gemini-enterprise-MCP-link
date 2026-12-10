@@ -34,6 +34,26 @@ const CARD_CONTROLS_SELECTOR = 'button, md-filled-button, [role="button"], [data
 const STATUS_SELECTOR = '[role="status"][aria-live="polite"]';
 const USER_BUBBLE_SELECTOR = 'div.query, .user-query, ucs-query';
 
+const SKIP_HUD_SHADOW_HOSTS = new Set([
+  'md-ripple',
+  'md-focus-ring',
+  'md-elevation',
+  'md-icon',
+  'md-circular-progress',
+  'md-linear-progress',
+  'ucs-tooltip',
+  'svg',
+]);
+
+const SKIP_HUD_SHADOW_IDS = new Set([
+  'mcp-sidebar-shadow-host',
+  'ge-tool-log-host',
+  'mcp-input-chips-host',
+  'mcp-input-chips-overlay',
+  'ge-ios-widget',
+  'ge-done-popup',
+]);
+
 export type HudMode = 'idle' | 'working' | 'tool_call' | 'done';
 
 export interface ToolCallLogEntry {
@@ -321,8 +341,11 @@ export class GeminiEnterpriseHud {
 
   // Conversation / Shadow-DOM observation
   private roots = new Map<Document | ShadowRoot, MutationObserver>();
+  private dirtyViolationRoots = new Set<Document | ShadowRoot>();
   private scanChannel = new MessageChannel();
   private scanQueued = false;
+  private scanTimer: number | null = null;
+  private lastScanAt = 0;
   private pendingCards = new Set<Element>();
   private completedStatuses = new Set<Element>();
   private stopVisible = false;
@@ -408,9 +431,19 @@ export class GeminiEnterpriseHud {
     this.createOrEnsureWidget();
     this.scheduleScan();
 
-    // Lightweight 350ms heartbeat to catch rapid tool/auto-submit state transitions cleanly
+    // Adaptive heartbeat: 350ms during active turns/tools, 1500ms when completely idle
     this.pollTimer = window.setInterval(() => {
-      if (this.active) this.scanConversation();
+      if (!this.active) return;
+      const isBusy =
+        this.turn !== null ||
+        this.alertActive ||
+        Date.now() <= this.pendingSubmissionUntil ||
+        this.activeToolIds.size > 0 ||
+        (window as any).__mcpPendingAutoSubmit === true ||
+        ((window as any).__mcpExecPending || 0) > 0;
+      if (isBusy || Date.now() - this.lastScanAt >= 1500) {
+        this.scanConversation();
+      }
     }, 350);
 
     logger.debug('[GeminiEnterpriseHud] Started unified 3-state HUD + Tool Log controller');
@@ -424,6 +457,12 @@ export class GeminiEnterpriseHud {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.scanTimer !== null) {
+      clearTimeout(this.scanTimer);
+      this.scanTimer = null;
+    }
+    this.scanQueued = false;
+    this.dirtyViolationRoots.clear();
     this.clearSettleTimer();
     this.stopCompletionAlert();
     this.restoreOriginalTabState();
@@ -505,6 +544,9 @@ export class GeminiEnterpriseHud {
       this.renderLogPopover();
       // Seed violations already present in the newly opened conversation history
       this.initialViolationSeedDone = false;
+      for (const [root] of this.roots) {
+        this.dirtyViolationRoots.add(root);
+      }
       setTimeout(() => {
         this.seedExistingViolations();
         this.initialViolationSeedDone = true;
@@ -1437,7 +1479,7 @@ export class GeminiEnterpriseHud {
   }
 
   private hasVisibilityBlocker(el: Element | null): boolean {
-    if (!el || !el.isConnected) return true;
+    if (!el || !el.isConnected || el.getClientRects().length === 0) return true;
     for (let node: Element | null = el; node; node = this.composedParent(node)) {
       const htmlEl = node as HTMLElement;
       const style = window.getComputedStyle(node);
@@ -1474,28 +1516,45 @@ export class GeminiEnterpriseHud {
   }
 
   private findViolationLeafElements(): Element[] {
+    if (this.dirtyViolationRoots.size === 0) return [];
+
     const matches: Element[] = [];
     const pattern = /cannot reply as the input prompt is a security policy violation/i;
 
-    for (const [root] of this.roots) {
+    for (const root of this.dirtyViolationRoots) {
       if (root instanceof ShadowRoot && !root.host.isConnected) continue;
+      // Fast root-level check before querying thousands of div/p/span elements
+      const rootText = root instanceof Document ? root.body?.textContent || '' : root.textContent || '';
+      if (!pattern.test(rootText)) continue;
+
       const candidates = root.querySelectorAll('div, p, span, ucs-summary, [role="alert"]');
-      for (const el of Array.from(candidates)) {
-        if (this.isExcludedFromViolationScan(el)) continue;
+      for (let i = 0; i < candidates.length; i++) {
+        const el = candidates[i];
         const txt = (el.textContent || '').trim();
         if (!txt || txt.length > 320 || !pattern.test(txt)) continue;
+        if (this.isExcludedFromViolationScan(el)) continue;
         // Prefer innermost element carrying the refusal sentence
-        const childAlsoMatches = Array.from(el.children).some(c => pattern.test((c.textContent || '').trim()));
+        let childAlsoMatches = false;
+        for (let j = 0; j < el.children.length; j++) {
+          if (pattern.test((el.children[j].textContent || '').trim())) {
+            childAlsoMatches = true;
+            break;
+          }
+        }
         if (!childAlsoMatches) {
           matches.push(el);
         }
       }
     }
+    this.dirtyViolationRoots.clear();
     return matches;
   }
 
   private seedExistingViolations(): void {
     this.discoverShadowRoots(document);
+    for (const [root] of this.roots) {
+      this.dirtyViolationRoots.add(root);
+    }
     for (const el of this.findViolationLeafElements()) {
       this.seenViolationNodes.add(el);
     }
@@ -1611,23 +1670,30 @@ export class GeminiEnterpriseHud {
       if (root instanceof ShadowRoot && !root.host.isConnected) {
         obs.disconnect();
         this.roots.delete(root);
+        this.dirtyViolationRoots.delete(root);
         continue;
       }
       if (!state.stop) {
-        for (const btn of Array.from(root.querySelectorAll(STOP_SELECTOR))) {
-          if (!this.hasVisibilityBlocker(btn) && btn.getClientRects().length > 0) {
+        const stopBtns = root.querySelectorAll(STOP_SELECTOR);
+        for (let i = 0; i < stopBtns.length; i++) {
+          const btn = stopBtns[i];
+          if (btn.getClientRects().length > 0 && !this.hasVisibilityBlocker(btn)) {
             state.stop = true;
             break;
           }
         }
       }
-      for (const card of Array.from(root.querySelectorAll(LIVE_CARD_SELECTOR))) {
+      const liveCards = root.querySelectorAll(LIVE_CARD_SELECTOR);
+      for (let i = 0; i < liveCards.length; i++) {
+        const card = liveCards[i];
         if (!this.hasVisibilityBlocker(card)) {
           state.cards.add(card);
         }
       }
       if (root instanceof ShadowRoot && root.host?.localName === 'ucs-summary') {
-        for (const st of Array.from(root.querySelectorAll(STATUS_SELECTOR))) {
+        const summaryStatuses = root.querySelectorAll(STATUS_SELECTOR);
+        for (let i = 0; i < summaryStatuses.length; i++) {
+          const st = summaryStatuses[i];
           if ((st.textContent || '').trim() === 'Response complete') {
             state.statuses.add(st);
           }
@@ -1639,6 +1705,7 @@ export class GeminiEnterpriseHud {
 
   private scanConversation(allowCompletion = false): void {
     if (!this.active) return;
+    this.lastScanAt = Date.now();
     this.checkSession();
     this.createOrEnsureWidget();
 
@@ -1733,18 +1800,49 @@ export class GeminiEnterpriseHud {
   }
 
   private scheduleScan(): void {
-    if (this.scanQueued || !this.active) return;
-    this.scanQueued = true;
-    this.scanChannel.port2.postMessage(null);
+    if (!this.active) return;
+    const isBusy =
+      this.turn !== null ||
+      Date.now() <= this.pendingSubmissionUntil ||
+      this.activeToolIds.size > 0;
+
+    if (isBusy) {
+      if (this.scanQueued) return;
+      this.scanQueued = true;
+      this.scanChannel.port2.postMessage(null);
+      return;
+    }
+
+    // Coalesce rapid idle/hydration DOM mutation bursts instead of scanning on every frame
+    if (this.scanTimer !== null) return;
+    this.scanTimer = window.setTimeout(() => {
+      this.scanTimer = null;
+      if (this.active) this.scanConversation();
+    }, 80);
   }
 
   private discoverShadowRoots(root: Document | ShadowRoot | Element): void {
-    if (root instanceof Element && root.shadowRoot) {
-      this.observeRoot(root.shadowRoot);
+    if (root instanceof Element) {
+      if (
+        SKIP_HUD_SHADOW_IDS.has(root.id) ||
+        SKIP_HUD_SHADOW_HOSTS.has(root.localName) ||
+        root.classList.contains('function-block') ||
+        root.tagName === 'STYLE'
+      ) {
+        return;
+      }
+      if (root.shadowRoot) {
+        this.observeRoot(root.shadowRoot);
+      }
     }
     const all = root.querySelectorAll('*');
-    for (const child of Array.from(all)) {
-      if (child.shadowRoot && child.id !== 'mcp-sidebar-shadow-host' && child.id !== 'ge-tool-log-host') {
+    for (let i = 0; i < all.length; i++) {
+      const child = all[i];
+      if (
+        child.shadowRoot &&
+        !SKIP_HUD_SHADOW_IDS.has(child.id) &&
+        !SKIP_HUD_SHADOW_HOSTS.has(child.localName)
+      ) {
         this.observeRoot(child.shadowRoot);
       }
     }
@@ -1752,18 +1850,40 @@ export class GeminiEnterpriseHud {
 
   private observeRoot(root: Document | ShadowRoot): void {
     if (this.roots.has(root)) return;
+    this.dirtyViolationRoots.add(root);
     const observer = new MutationObserver(records => {
-      for (const record of records) {
+      let hasRelevant = false;
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i];
         const target =
           record.target.nodeType === Node.ELEMENT_NODE
             ? (record.target as Element)
             : record.target.parentElement;
-        if (target?.closest('head, #ge-ios-widget, #ge-done-popup, #ge-tool-log-host')) continue;
-        for (const node of Array.from(record.addedNodes)) {
+        if (
+          target?.closest(
+            'head, #ge-ios-widget, #ge-done-popup, #ge-tool-log-host, #mcp-sidebar-shadow-host, #mcp-input-chips-host, #mcp-input-chips-overlay, .function-block',
+          ) ||
+          target?.tagName === 'STYLE'
+        ) {
+          continue;
+        }
+        hasRelevant = true;
+        if (
+          record.type === 'childList' ||
+          record.type === 'characterData' ||
+          record.attributeName === 'hidden' ||
+          record.attributeName === 'aria-hidden'
+        ) {
+          this.dirtyViolationRoots.add(root);
+        }
+        for (let j = 0; j < record.addedNodes.length; j++) {
+          const node = record.addedNodes[j];
           if (node.nodeType === Node.ELEMENT_NODE) {
             this.discoverShadowRoots(node as Element);
           }
         }
+      }
+      if (hasRelevant) {
         this.scheduleScan();
       }
     });

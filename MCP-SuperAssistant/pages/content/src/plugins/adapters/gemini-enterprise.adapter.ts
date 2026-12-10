@@ -75,6 +75,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     await super.activate();
     logger.debug('[GeminiEnterpriseAdapter] Activated on', window.location.href);
 
+    this.injectFastStreamScript();
     this.injectMCPPopoverWithRetry();
     this.startPeriodicCheck();
 
@@ -144,6 +145,19 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     return host === 'vertexaisearch.cloud.google.com' || host.endsWith('.vertexaisearch.cloud.google.com');
   }
 
+  private injectFastStreamScript(): void {
+    try {
+      if (document.getElementById('ge-fast-stream-script')) return;
+      const script = document.createElement('script');
+      script.id = 'ge-fast-stream-script';
+      script.src = chrome.runtime.getURL('ge-fast-stream.js');
+      script.async = false;
+      (document.head || document.documentElement)?.appendChild(script);
+    } catch (err) {
+      logger.warn('[GeminiEnterpriseAdapter] Failed to inject ge-fast-stream.js:', err);
+    }
+  }
+
   private setupUrlTracking(): void {
     if (this.urlCheckInterval !== null) return;
     this.urlCheckInterval = setInterval(() => {
@@ -165,6 +179,24 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   // Deep Shadow-DOM Traversal Helpers
   // ============================================================================
 
+  private static readonly SKIP_SHADOW_HOSTS = new Set([
+    'md-ripple',
+    'md-focus-ring',
+    'md-elevation',
+    'md-icon',
+    'md-circular-progress',
+    'md-linear-progress',
+    'ucs-tooltip',
+    'svg',
+  ]);
+
+  private static readonly SKIP_SHADOW_IDS = new Set([
+    'mcp-sidebar-shadow-host',
+    'ge-tool-log-host',
+    'mcp-input-chips-host',
+    'mcp-input-chips-overlay',
+  ]);
+
   private queryAllDeep<T extends Element = HTMLElement>(
     selector: string,
     root: Document | ShadowRoot | Element = document,
@@ -175,7 +207,8 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     const visit = (node: Document | ShadowRoot | Element) => {
       try {
         const matched = node.querySelectorAll<T>(selector);
-        for (const m of Array.from(matched)) {
+        for (let i = 0; i < matched.length; i++) {
+          const m = matched[i];
           if (!seen.has(m)) {
             seen.add(m);
             results.push(m);
@@ -186,13 +219,12 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       }
 
       const all = node.querySelectorAll('*');
-      for (const el of Array.from(all)) {
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
         if (
           el.shadowRoot &&
-          el.id !== 'mcp-sidebar-shadow-host' &&
-          el.id !== 'ge-tool-log-host' &&
-          el.id !== 'mcp-input-chips-host' &&
-          el.id !== 'mcp-input-chips-overlay'
+          !GeminiEnterpriseAdapter.SKIP_SHADOW_IDS.has(el.id) &&
+          !GeminiEnterpriseAdapter.SKIP_SHADOW_HOSTS.has(el.localName)
         ) {
           visit(el.shadowRoot);
         }
@@ -223,7 +255,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   }
 
   private isElementVisible(el: Element | null): boolean {
-    if (!el || !el.isConnected) return false;
+    if (!el || !el.isConnected || el.getClientRects().length === 0) return false;
     for (let cur: Element | null = el; cur; cur = this.composedParent(cur)) {
       const htmlEl = cur as HTMLElement;
       const style = window.getComputedStyle(cur);

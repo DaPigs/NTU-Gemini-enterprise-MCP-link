@@ -216,6 +216,8 @@ export const querySelectorAllDeep = <T extends Element = Element>(
   return results;
 };
 
+const styledShadowRoots = new WeakMap<ShadowRoot, Map<string, string>>();
+
 /**
  * Ensure a named stylesheet is injected into the given ShadowRoot so rendered cards
  * inside open Shadow DOM trees receive full styling.
@@ -228,15 +230,29 @@ export const ensureShadowRootStyles = (
   if (!rootNode || typeof ShadowRoot === 'undefined' || !(rootNode instanceof ShadowRoot)) {
     return;
   }
+  let rootCache = styledShadowRoots.get(rootNode);
+  if (rootCache?.get(styleId) === cssText) {
+    return;
+  }
   const existing = rootNode.querySelector(`style[data-mcp-style-id="${styleId}"]`) as HTMLStyleElement | null;
   if (existing) {
     if (existing.textContent !== cssText) {
       existing.textContent = cssText;
     }
+    if (!rootCache) {
+      rootCache = new Map();
+      styledShadowRoots.set(rootNode, rootCache);
+    }
+    rootCache.set(styleId, cssText);
     return;
   }
   const styleEl = document.createElement('style');
   styleEl.setAttribute('data-mcp-style-id', styleId);
   styleEl.textContent = cssText;
   rootNode.appendChild(styleEl);
+  if (!rootCache) {
+    rootCache = new Map();
+    styledShadowRoots.set(rootNode, rootCache);
+  }
+  rootCache.set(styleId, cssText);
 };

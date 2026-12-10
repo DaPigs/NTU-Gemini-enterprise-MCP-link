@@ -106,12 +106,16 @@ logMessage('Content script loaded - initializing with Session 10 architecture');
 // Add this call right before your existing script loads
 setupSidebarRecovery();
 
+// Improved initialization strategy for the function call renderer
+let rendererInitialized = false;
+
 // Initialize the renderer at the earliest possible moment (styles are injected automatically)
 // This ensures function call blocks are hidden before they can be seen by the user
 (function instantInitialize() {
   try {
     // This will set up early observers to hide function blocks before they render
     initializeRenderer();
+    rendererInitialized = true;
     logMessage('Function call renderer initialized immediately at script load');
   } catch (error) {
     logger.error('Error in immediate renderer initialization:', error);
@@ -211,10 +215,7 @@ eventBus.on('connection:status-changed', ({ status }: { status: ConnectionStatus
   }
 });
 
-// Improved initialization strategy for the function call renderer
-let rendererInitialized = false;
-
-// More robust initialization with retries if immediate initialization failed
+// Fallback initialization strategy if instantInitialize() threw before DOM was ready
 const initRendererWithRetry = (retries = 3, delay = 300) => {
   if (rendererInitialized) return; // Don't try again if already initialized
 

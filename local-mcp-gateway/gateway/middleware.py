@@ -1,4 +1,4 @@
-"""Hardened MCP Gateway middleware: schema sanitization, XML coercion, and 12 KB log capping."""
+"""Hardened MCP Gateway middleware: schema sanitization, XML coercion, and global output log capping."""
 
 from __future__ import annotations
 
@@ -136,11 +136,11 @@ def truncate_and_spill_text(
     *,
     pid_tag: Optional[int] = None,
     tool_name: str = "tool",
-    max_bytes: int = 12 * 1024,
-    head_bytes: int = 4 * 1024,
-    tail_bytes: int = 8 * 1024,
+    max_bytes: int = 512 * 1024,
+    head_bytes: int = 128 * 1024,
+    tail_bytes: int = 384 * 1024,
 ) -> str:
-    """Cap text output at <= 12 KB (4 KB head + 8 KB tail) and dump full output to C:\temp\mcp_logs."""
+    """Cap text output at <= max_bytes (default 512 KB: 128 KB head + 384 KB tail) and dump full output to C:\\temp\\mcp_logs."""
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) <= max_bytes:
         return text
@@ -181,11 +181,11 @@ def normalize_and_cap_tool_result(
     *,
     tool_name: str,
     pid_tag: Optional[int] = None,
-    max_bytes: int = 12 * 1024,
-    head_bytes: int = 4 * 1024,
-    tail_bytes: int = 8 * 1024,
+    max_bytes: int = 512 * 1024,
+    head_bytes: int = 128 * 1024,
+    tail_bytes: int = 384 * 1024,
 ) -> Dict[str, Any]:
-    """Ensure MCP CallToolResult has text/image content only (no structuredContent bloat) and <= 12 KB text."""
+    """Ensure MCP CallToolResult has text/image content only (no structuredContent bloat) and <= max_bytes text."""
     is_error = bool(raw_result.get("isError", False))
     raw_content = raw_result.get("content")
 

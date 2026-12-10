@@ -18,10 +18,26 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 // State for processing and observers
 let isProcessing = false;
+let isChunking = false;
+let rescanAfterChunk = false;
+let microtaskScanQueued = false;
+let lastPassHadDeferredCall = false;
+let monitoringEpoch = 0;
 let functionCallObserver: MutationObserver | null = null;
+let rootDiscoveryObserver: MutationObserver | null = null;
 let updateThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCompletionWatchTimer: ReturnType<typeof setInterval> | null = null;
 let quietTicksAfterStop = 0;
+
+const CHUNK_BUDGET_MS = 12;
+
+const yieldToMain = (): Promise<void> => {
+  const win = typeof window !== 'undefined' ? (window as any) : undefined;
+  if (win?.scheduler && typeof win.scheduler.yield === 'function') {
+    return win.scheduler.yield();
+  }
+  return new Promise(resolve => setTimeout(resolve, 0));
+};
 
 const logger = createLogger('MutationObserver');
 
@@ -30,28 +46,68 @@ const isShadowDomSite = (): boolean =>
 
 const shadowRootObservers = new Map<ShadowRoot, MutationObserver>();
 
+const SKIP_SHADOW_HOSTS = new Set([
+  'md-ripple',
+  'md-focus-ring',
+  'md-elevation',
+  'md-icon',
+  'md-circular-progress',
+  'md-linear-progress',
+  'ucs-tooltip',
+  'svg',
+]);
+
+const SKIP_SHADOW_IDS = new Set([
+  'mcp-sidebar-shadow-host',
+  'ge-tool-log-host',
+  'mcp-input-chips-host',
+  'mcp-input-chips-overlay',
+]);
+
 const querySelectorAllDeep = <T extends Element = HTMLElement>(selector: string): T[] => {
   if (!isShadowDomSite()) {
     return Array.from(document.querySelectorAll<T>(selector));
   }
   const out: T[] = [];
   const seen = new Set<Element>();
-  const walk = (root: Document | ShadowRoot) => {
+
+  const queryRoot = (root: Document | ShadowRoot) => {
     try {
-      root.querySelectorAll<T>(selector).forEach(el => {
+      const matches = root.querySelectorAll<T>(selector);
+      for (let i = 0; i < matches.length; i++) {
+        const el = matches[i];
         if (!seen.has(el)) {
           seen.add(el);
           out.push(el);
         }
-      });
+      }
     } catch {
       // Ignore selector unsupported on root
     }
-    root.querySelectorAll('*').forEach(el => {
-      if (el.shadowRoot && el.id !== 'mcp-sidebar-shadow-host') {
+  };
+
+  if (shadowRootObservers.size > 0) {
+    queryRoot(document);
+    for (const [sr, obs] of shadowRootObservers) {
+      if (!sr.host?.isConnected) {
+        obs.disconnect();
+        shadowRootObservers.delete(sr);
+        continue;
+      }
+      queryRoot(sr);
+    }
+    return out;
+  }
+
+  const walk = (root: Document | ShadowRoot) => {
+    queryRoot(root);
+    const all = root.querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      if (el.shadowRoot && !SKIP_SHADOW_IDS.has(el.id) && !SKIP_SHADOW_HOSTS.has(el.localName)) {
         walk(el.shadowRoot);
       }
-    });
+    }
   };
   walk(document);
   return out;
@@ -60,6 +116,28 @@ const querySelectorAllDeep = <T extends Element = HTMLElement>(selector: string)
 const querySelectorDeep = <T extends Element = HTMLElement>(selector: string): T | null => {
   if (!isShadowDomSite()) {
     return document.querySelector<T>(selector);
+  }
+  try {
+    const direct = document.querySelector<T>(selector);
+    if (direct) return direct;
+  } catch {
+    // Ignore
+  }
+  if (shadowRootObservers.size > 0) {
+    for (const [sr, obs] of shadowRootObservers) {
+      if (!sr.host?.isConnected) {
+        obs.disconnect();
+        shadowRootObservers.delete(sr);
+        continue;
+      }
+      try {
+        const hit = sr.querySelector<T>(selector);
+        if (hit) return hit;
+      } catch {
+        // Ignore
+      }
+    }
+    return null;
   }
   const found = querySelectorAllDeep<T>(selector);
   return found[0] || null;
@@ -175,11 +253,7 @@ export const processFunctionCalls = (): number => {
 
 /**
  * Lightweight 200ms post-Stop completion watcher for Gemini Enterprise.
- * Guarantees that:
- * 1. Newly hydrated 7-level nested Lit ShadowRoots (ucs-text-streamer -> ucs-fast-markdown -> code-block)
- *    always get MutationObservers attached during live streaming.
- * 2. The instant `.streaming-status` clears and the `Stop` button disappears (`!isGenerating()`),
- *    `checkForUnprocessedFunctionCalls()` runs immediately without needing a page refresh (F5).
+ * Only active while the host is actively generating or an incomplete tool-call block was deferred.
  */
 const ensurePendingCompletionWatcher = (): void => {
   if (!isShadowDomSite()) return;
@@ -188,28 +262,12 @@ const ensurePendingCompletionWatcher = (): void => {
 
   pendingCompletionWatchTimer = setInterval(() => {
     try {
-      // Discover any newly mounted Lit ShadowRoots created during this turn
-      (window as any).__mcpAttachShadowObservers?.();
-
       const generating = !!(window as any).mcpAdapter?.isGenerating?.();
-      if (!isProcessing) {
+      if (!isProcessing && !isChunking) {
         checkForUnprocessedFunctionCalls();
       }
 
-      // Check whether any unrendered tool-call <pre> still remains in the DOM
-      let hasUnrenderedCallPre = false;
-      for (const sel of CONFIG.targetSelectors) {
-        const candidates = querySelectorAllDeep<HTMLElement>(sel);
-        for (const el of candidates) {
-          if (!processedElements.has(el) && !el.closest('.function-block') && hasCallPattern(el.textContent || '')) {
-            hasUnrenderedCallPre = true;
-            break;
-          }
-        }
-        if (hasUnrenderedCallPre) break;
-      }
-
-      if (generating || hasUnrenderedCallPre) {
+      if (generating || lastPassHadDeferredCall) {
         quietTicksAfterStop = 0;
       } else {
         quietTicksAfterStop++;
@@ -232,66 +290,176 @@ if (typeof window !== 'undefined') {
 // element -> textContent at which renderFunctionCall last declined it (not a tool call).
 const nonToolText = new WeakMap<Element, string>();
 
+const processSingleTargetElement = (
+  element: HTMLElement,
+  isSiteGenerating: boolean,
+): { rendered: boolean; deferredCall: boolean } => {
+  if (processedElements.has(element) || !element.isConnected || element.closest('.function-block')) {
+    return { rendered: false, deferredCall: false };
+  }
+
+  const text = element.textContent ?? '';
+  const looksLikeToolCall = hasCallPattern(text);
+  if (!looksLikeToolCall && nonToolText.get(element) === text) {
+    return { rendered: false, deferredCall: false };
+  }
+
+  const blockId =
+    element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+
+  const result = renderFunctionCall(element as HTMLPreElement, { current: false }, isSiteGenerating);
+  if (result) {
+    const renderedCard = renderedFunctionBlocks.get(blockId);
+    if (!renderedCard || !renderedCard.classList.contains('function-complete')) {
+      monitorNode(element, blockId);
+    }
+    return { rendered: true, deferredCall: false };
+  }
+
+  if (!processedElements.has(element)) {
+    if (looksLikeToolCall && isShadowDomSite()) {
+      return { rendered: false, deferredCall: true };
+    }
+    nonToolText.set(element, text);
+  }
+  return { rendered: false, deferredCall: false };
+};
+
+const continueChunkedProcessing = async (
+  unprocessed: HTMLElement[],
+  startIndex: number,
+  initialGenerating: boolean,
+  initialDeferred: boolean,
+  epoch: number,
+): Promise<void> => {
+  let sawDeferred = initialDeferred;
+  try {
+    await yieldToMain();
+    if (epoch !== monitoringEpoch) return;
+    let deadline = performance.now() + CHUNK_BUDGET_MS;
+    const isSiteGenerating = isShadowDomSite()
+      ? Boolean((window as any).mcpAdapter?.isGenerating?.())
+      : initialGenerating;
+
+    for (let i = startIndex; i < unprocessed.length; i++) {
+      if (epoch !== monitoringEpoch) return;
+      const { deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating);
+      if (deferredCall) sawDeferred = true;
+
+      if (i < unprocessed.length - 1 && performance.now() >= deadline) {
+        await yieldToMain();
+        if (epoch !== monitoringEpoch) return;
+        deadline = performance.now() + CHUNK_BUDGET_MS;
+      }
+    }
+  } catch (err) {
+    logger.error('Error in chunked function-call processing:', err);
+  } finally {
+    if (epoch === monitoringEpoch) {
+      lastPassHadDeferredCall = sawDeferred;
+      if (sawDeferred) {
+        ensurePendingCompletionWatcher();
+      }
+      isChunking = false;
+      if (rescanAfterChunk) {
+        rescanAfterChunk = false;
+        scheduleMicrotaskScan();
+      }
+    }
+  }
+};
+
+const scheduleMicrotaskScan = (): void => {
+  if (isChunking) {
+    rescanAfterChunk = true;
+    return;
+  }
+  if (microtaskScanQueued) return;
+  microtaskScanQueued = true;
+  queueMicrotask(() => {
+    microtaskScanQueued = false;
+    if (isChunking) {
+      rescanAfterChunk = true;
+      return;
+    }
+    if (!isProcessing) {
+      checkForUnprocessedFunctionCalls();
+    }
+  });
+};
+
 /**
  * Check for unprocessed function calls in the document
  */
 export const checkForUnprocessedFunctionCalls = (): number => {
+  if (isChunking) {
+    rescanAfterChunk = true;
+    return 0;
+  }
+
   let processedCount = 0;
 
-  // Sites that swap a code block's element after hydration (ChatGPT renders a placeholder, then the
-  // final data-code-block node) leave the first card behind with no source; the new node gets its own
-  // card below, so drop cards whose source is gone. Multi-call cards use `${blockId}-s${i}`.
-  querySelectorAllDeep<HTMLElement>('.function-block[data-block-id^="block-"]').forEach(card => {
-    // Fast path: the card's own source is still attached. Only fall back to the document-wide
-    // query (O(DOM) per card) when it isn't, e.g. the site replaced it with a same-id node.
-    if (card._mcpSource?.isConnected) return;
-    const sourceId = card.getAttribute('data-block-id')!.replace(/-s\d+$/, '');
-    if (!querySelectorDeep(`[data-block-id="${sourceId}"]:not(.function-block)`)) card.remove();
-  });
+  // Prune orphaned cards whose source was swapped/removed, in O(rendered cards) instead of O(entire DOM)
+  for (const [cardId, card] of renderedFunctionBlocks) {
+    if (!cardId.startsWith('block-')) continue;
+    if (!card.isConnected) {
+      if (!card._mcpSource?.isConnected) {
+        renderedFunctionBlocks.delete(cardId);
+      }
+      continue;
+    }
+    if (card._mcpSource?.isConnected) continue;
+    const sourceId = cardId.replace(/-s\d+$/, '');
+    const rootNode = card.getRootNode();
+    const localMatch =
+      (rootNode instanceof ShadowRoot || rootNode instanceof Document) &&
+      rootNode.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`);
+    if (!localMatch && !querySelectorDeep(`[data-block-id="${sourceId}"]:not(.function-block)`)) {
+      card.remove();
+      renderedFunctionBlocks.delete(cardId);
+    }
+  }
 
   // Get all pre/code elements in the document that might contain function calls
-  const getTargetElements = (): HTMLElement[] => {
-    const elements: HTMLElement[] = [];
-    const seen = new Set<HTMLElement>();
-    for (const selector of CONFIG.targetSelectors) {
-      const found = querySelectorAllDeep<HTMLElement>(selector);
-      for (const el of found) {
-        if (!seen.has(el)) {
-          seen.add(el);
-          elements.push(el);
-        }
+  const unprocessed: HTMLElement[] = [];
+  const seen = new Set<HTMLElement>();
+  for (const selector of CONFIG.targetSelectors) {
+    const found = querySelectorAllDeep<HTMLElement>(selector);
+    for (let i = 0; i < found.length; i++) {
+      const el = found[i];
+      if (!seen.has(el) && !processedElements.has(el) && !el.closest('.function-block')) {
+        seen.add(el);
+        unprocessed.push(el);
       }
     }
-    return elements;
-  };
+  }
 
-  // Process each target element
-  const elements = getTargetElements();
-  for (const element of elements) {
-    if (!processedElements.has(element) && !element.closest('.function-block')) {
-      // Ordinary code blocks never enter processedElements; skip re-parsing them until their text changes.
-      // IMPORTANT: Never cache a block in nonToolText if it contains <function_calls> or <invoke (e.g.
-      // when deferred while Gemini Enterprise's Stop button is still visible), otherwise once Stop
-      // disappears its textContent hasn't changed and nonToolText would skip rendering it forever!
-      const text = element.textContent ?? '';
-      const looksLikeToolCall = hasCallPattern(text);
-      if (!looksLikeToolCall && nonToolText.get(element) === text) continue;
+  if (unprocessed.length === 0) {
+    lastPassHadDeferredCall = false;
+    return 0;
+  }
 
-      const blockId =
-        element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+  // Compute host generation state ONCE per scan pass (avoids N full-DOM walks for N tool blocks)
+  const isSiteGenerating = isShadowDomSite() ? Boolean((window as any).mcpAdapter?.isGenerating?.()) : false;
+  let sawDeferredCall = false;
+  const deadline = performance.now() + CHUNK_BUDGET_MS;
 
-      const result = renderFunctionCall(element as HTMLPreElement, { current: false });
-      if (result) {
-        processedCount++;
-        monitorNode(element, blockId);
-      } else if (!processedElements.has(element)) {
-        if (looksLikeToolCall && isShadowDomSite()) {
-          ensurePendingCompletionWatcher();
-        } else {
-          nonToolText.set(element, text);
-        }
-      }
+  for (let i = 0; i < unprocessed.length; i++) {
+    const { rendered, deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating);
+    if (rendered) processedCount++;
+    if (deferredCall) sawDeferredCall = true;
+
+    // If hydrating a huge historical chat exceeds the frame budget, yield and continue in chunks
+    if (i < unprocessed.length - 1 && performance.now() >= deadline) {
+      isChunking = true;
+      void continueChunkedProcessing(unprocessed, i + 1, isSiteGenerating, sawDeferredCall, monitoringEpoch);
+      return processedCount;
     }
+  }
+
+  lastPassHadDeferredCall = sawDeferredCall;
+  if (sawDeferredCall) {
+    ensurePendingCompletionWatcher();
   }
 
   return processedCount;
@@ -314,28 +482,28 @@ export const startDirectMonitoring = (): void => {
   // Start with a clean slate
   stopDirectMonitoring();
 
-  // Process any existing function calls
-  processFunctionCalls();
-
   // Set up stalled stream detection
   startStalledStreamDetection();
 
   // Define a function to observe DOM changes and process new function calls
   const handleDomChanges = debounce(() => {
-    if (!isProcessing) {
+    if (!isProcessing && !isChunking) {
       const processedCount = checkForUnprocessedFunctionCalls();
       if (processedCount > 0 && CONFIG.debug) {
         logger.debug(`Processed ${processedCount} new function blocks`);
       }
+    } else if (isChunking) {
+      rescanAfterChunk = true;
     }
   }, CONFIG.updateThrottle);
 
+  const targetSel = CONFIG.targetSelectors;
+  const targetSelJoined = targetSel.join(',');
+  const streamSel = CONFIG.streamingContainerSelectors;
+  const streamSelJoined = streamSel.join(',');
+
   // Create a mutation observer to watch for changes to the DOM
   functionCallObserver = new MutationObserver(mutations => {
-    const targetSel = CONFIG.targetSelectors;
-    const targetSelJoined = targetSel.join(',');
-    const streamSel = CONFIG.streamingContainerSelectors;
-    const streamSelJoined = streamSel.join(',');
     let shouldProcess = false;
     let potentialFunctionCall = false;
 
@@ -349,18 +517,19 @@ export const startDirectMonitoring = (): void => {
 
       // Check if any added nodes might contain function calls
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-        for (const node of Array.from(mutation.addedNodes)) {
+        for (let i = 0; i < mutation.addedNodes.length; i++) {
+          const node = mutation.addedNodes[i];
           if (node.nodeType === Node.ELEMENT_NODE) {
             const element = node as Element;
-            if (element.classList.contains('function-block')) continue; // our own card
+            if (element.classList.contains('function-block') || element.tagName === 'STYLE') continue;
 
-            // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
+            // Cheapest selector checks first; avoid serializing huge container textContent unless small/matched
             if (
               targetSel.some(sel => element.matches(sel)) ||
               element.querySelector(targetSelJoined) ||
               streamSel.some(sel => element.matches(sel)) ||
               element.querySelector(streamSelJoined) ||
-              hasCallPattern(element.textContent || '')
+              (element.childElementCount === 0 && hasCallPattern(element.textContent || ''))
             ) {
               potentialFunctionCall = true;
               shouldProcess = true;
@@ -384,10 +553,7 @@ export const startDirectMonitoring = (): void => {
       if (potentialFunctionCall && CONFIG.debug) {
         logger.debug('Potential function call detected, processing DOM changes');
       }
-      // MutationObserver callbacks run before the next paint: rendering here (not after a
-      // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
-      // blocks are skipped above, so this only scans until a new block gets its card.
-      if (!isProcessing) checkForUnprocessedFunctionCalls();
+      if (!isProcessing) scheduleMicrotaskScan();
       else handleDomChanges();
     }
   });
@@ -402,47 +568,102 @@ export const startDirectMonitoring = (): void => {
 
   if (isShadowDomSite()) {
     const attachShadowObservers = (root: Document | ShadowRoot | Element) => {
-      if (root instanceof Element && root.shadowRoot && root.id !== 'mcp-sidebar-shadow-host') {
-        if (!shadowRootObservers.has(root.shadowRoot)) {
-          const srObs = new MutationObserver(mutations => {
-            for (const m of mutations) {
-              if (m.type === 'childList') {
-                m.addedNodes.forEach(n => {
-                  if (n.nodeType === Node.ELEMENT_NODE) attachShadowObservers(n as Element);
-                });
+      if (root instanceof Element) {
+        if (
+          SKIP_SHADOW_IDS.has(root.id) ||
+          SKIP_SHADOW_HOSTS.has(root.localName) ||
+          root.classList.contains('function-block') ||
+          root.tagName === 'STYLE'
+        ) {
+          return;
+        }
+        if (root.shadowRoot) {
+          if (!shadowRootObservers.has(root.shadowRoot)) {
+            const srObs = new MutationObserver(mutations => {
+              let hasRelevantMutation = false;
+              for (let i = 0; i < mutations.length; i++) {
+                const m = mutations[i];
+                const t = m.target;
+                const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
+                if (
+                  el &&
+                  (el.tagName === 'STYLE' ||
+                    el.closest('[data-monitored-node]') ||
+                    el.closest('.function-block'))
+                ) {
+                  continue;
+                }
+
+                if (m.type === 'childList') {
+                  for (let j = 0; j < m.addedNodes.length; j++) {
+                    const n = m.addedNodes[j];
+                    if (n.nodeType === Node.ELEMENT_NODE) {
+                      const addedEl = n as Element;
+                      if (
+                        addedEl.tagName === 'STYLE' ||
+                        addedEl.classList.contains('function-block') ||
+                        SKIP_SHADOW_IDS.has(addedEl.id)
+                      ) {
+                        continue;
+                      }
+                      attachShadowObservers(addedEl);
+                      hasRelevantMutation = true;
+                    } else if (n.nodeType === Node.TEXT_NODE) {
+                      hasRelevantMutation = true;
+                    }
+                  }
+                } else if (m.type === 'characterData') {
+                  if (el && (el.closest(targetSelJoined) || hasCallPattern(m.target.textContent || '', true))) {
+                    hasRelevantMutation = true;
+                  }
+                }
               }
-            }
-            if ((window as any).mcpAdapter?.isGenerating?.()) {
-              ensurePendingCompletionWatcher();
-            }
-            if (!isProcessing) checkForUnprocessedFunctionCalls();
-            else handleDomChanges();
-          });
-          srObs.observe(root.shadowRoot, observerInit);
-          shadowRootObservers.set(root.shadowRoot, srObs);
+
+              if (hasRelevantMutation) {
+                scheduleMicrotaskScan();
+              }
+            });
+            srObs.observe(root.shadowRoot, observerInit);
+            shadowRootObservers.set(root.shadowRoot, srObs);
+          }
+          attachShadowObservers(root.shadowRoot);
         }
-        attachShadowObservers(root.shadowRoot);
       }
-      root.querySelectorAll?.('*').forEach(child => {
-        if (child.shadowRoot && child.id !== 'mcp-sidebar-shadow-host') {
-          attachShadowObservers(child);
+
+      const children = root.querySelectorAll?.('*');
+      if (children) {
+        for (let i = 0; i < children.length; i++) {
+          const child = children[i];
+          if (child.shadowRoot && !SKIP_SHADOW_IDS.has(child.id) && !SKIP_SHADOW_HOSTS.has(child.localName)) {
+            attachShadowObservers(child);
+          }
         }
-      });
+      }
     };
+
     (window as any).__mcpAttachShadowObservers = () => attachShadowObservers(document);
     attachShadowObservers(document);
-    // Start lightweight watcher check for active or newly started generations
-    ensurePendingCompletionWatcher();
+
     // Catch newly hydrated Lit custom elements whose shadowRoot attaches after initial scan
-    const rootDiscovery = new MutationObserver(mutations => {
-      for (const m of mutations) {
-        m.addedNodes.forEach(n => {
-          if (n.nodeType === Node.ELEMENT_NODE) attachShadowObservers(n as Element);
-        });
+    rootDiscoveryObserver = new MutationObserver(mutations => {
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const n = m.addedNodes[j];
+          if (n.nodeType === Node.ELEMENT_NODE) {
+            attachShadowObservers(n as Element);
+          }
+        }
       }
     });
-    rootDiscovery.observe(document.documentElement, { childList: true, subtree: true });
-    shadowRootObservers.set(document as unknown as ShadowRoot, rootDiscovery);
+    rootDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  // Process existing function calls once after ShadowRoot observers are registered
+  processFunctionCalls();
+
+  if (isShadowDomSite() && (window as any).mcpAdapter?.isGenerating?.()) {
+    ensurePendingCompletionWatcher();
   }
 
   if (CONFIG.debug) logger.debug('Direct monitoring started for function calls');
@@ -456,6 +677,10 @@ export const stopDirectMonitoring = (): void => {
   if (functionCallObserver) {
     functionCallObserver.disconnect();
     functionCallObserver = null;
+  }
+  if (rootDiscoveryObserver) {
+    rootDiscoveryObserver.disconnect();
+    rootDiscoveryObserver = null;
   }
   shadowRootObservers.forEach(obs => obs.disconnect());
   shadowRootObservers.clear();
@@ -473,6 +698,11 @@ export const stopDirectMonitoring = (): void => {
     clearInterval(pendingCompletionWatchTimer);
     pendingCompletionWatchTimer = null;
   }
+
+  monitoringEpoch++;
+  isChunking = false;
+  rescanAfterChunk = false;
+  microtaskScanQueued = false;
 
   // Stop stalled stream detection
   stopStalledStreamDetection();

@@ -160,13 +160,18 @@ export const extractJSONObjects = (content: string): string[] => {
  * Use this to sanitize content that may contain localized UI labels.
  */
 export const extractCleanContent = (content: string): string => {
-  const jsonObjects = extractJSONObjects(content);
+  const trimmed = content.trim();
+  // XML tool calls cannot be cleaned by JSON object extraction; avoid scanning/JSON.parsing every brace in XML payloads
+  if (trimmed.startsWith('<')) {
+    return trimmed;
+  }
+  const jsonObjects = extractJSONObjects(trimmed);
   if (jsonObjects.length > 0) {
     return jsonObjects.join('\n');
   }
 
   // Fallback: if no valid JSON found, return original with basic cleanup
-  return content.trim();
+  return trimmed;
 };
 
 /**
@@ -363,15 +368,19 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     }
   }
 
-  // Priority 4: Use raw textContent but extract JSON objects directly
+  // Priority 4: Use raw textContent but extract JSON objects directly (only if it might contain a type field)
   if (!content) {
     const rawContent = block.textContent?.trim() || '';
-    // Use extractJSONObjects to get clean JSON from potentially polluted content
-    const jsonObjects = extractJSONObjects(rawContent);
-    if (jsonObjects.length > 0) {
-      content = jsonObjects.join('\n');
-      if (CONFIG.debug) {
-        logger.debug('[JSON Parser] Extracted', jsonObjects.length, 'JSON objects from raw content');
+    if (rawContent.includes('type') || rawContent.includes('TYPE')) {
+      // Use extractJSONObjects to get clean JSON from potentially polluted content
+      const jsonObjects = extractJSONObjects(rawContent);
+      if (jsonObjects.length > 0) {
+        content = jsonObjects.join('\n');
+        if (CONFIG.debug) {
+          logger.debug('[JSON Parser] Extracted', jsonObjects.length, 'JSON objects from raw content');
+        }
+      } else {
+        content = rawContent;
       }
     } else {
       content = rawContent;
@@ -388,6 +397,11 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     detectedBlockType: null,
     partialTagDetected: false,
   };
+
+  // Fast O(1) Bailout: JSON function calls always include a "type" key
+  if (!content.includes('type') && !content.includes('TYPE')) {
+    return result;
+  }
 
   // Always log for debugging
   if (CONFIG.debug) {

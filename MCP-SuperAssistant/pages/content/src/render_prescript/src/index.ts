@@ -242,31 +242,19 @@ const initializeRenderer = () => {
     injectCodeMirrorAccessor();
   }
 
-  processFunctionCalls(); // Initial processing of existing blocks
+  if (!CONFIG.enableDirectMonitoring) {
+    processFunctionCalls(); // Initial processing of existing blocks when direct monitoring is disabled
+  }
 
   // Process function results if selectors are configured
-  if (CONFIG.function_result_selector && CONFIG.function_result_selector.length > 0) {
+  if (CONFIG.function_result_selector && CONFIG.function_result_selector.length > 0 && !CONFIG.enableDirectMonitoring) {
     processFunctionResults(); // Initial processing of existing function results
   }
 
-  // Register the global event listener for function call rendering before starting the observer
-  // document.addEventListener('render-function-call', (event: Event) => {
-  //     const customEvent = event as CustomEvent;
-  //     if (customEvent.detail && customEvent.detail.element) {
-  //         if (CONFIG.debug) {
-  //             logger.debug('Custom render event triggered', customEvent.detail);
-  //         }
-
-  //         // Attempt to render this function call
-  //         renderFunctionCall(customEvent.detail.element, { current: false });
-  //     }
-  // });
-
-  // Initialize the mutation observer
+  // Initialize the mutation observer (startDirectMonitoring runs initial processFunctionCalls once after ShadowRoots are registered)
   initializeObserver(); // Start the main MutationObserver
-  startDirectMonitoring(); // Start direct monitoring if enabled
 
-  // Initialize the function result observer if selectors are configured
+  // Initialize the function result observer if selectors are configured (runs initial processFunctionResults once)
   if (CONFIG.function_result_selector && CONFIG.function_result_selector.length > 0) {
     initializeFunctionResultObserver(); // Start the function result observer
   }

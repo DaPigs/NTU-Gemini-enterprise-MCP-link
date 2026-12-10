@@ -9,7 +9,7 @@ import { containsJSONFunctionCalls, extractJSONFunctionInfo } from './jsonFuncti
  * @param block The HTML element containing potential function call content
  * @returns Information about the detected function calls
  */
-export const containsFunctionCalls = (block: HTMLElement): FunctionInfo => {
+export const containsFunctionCalls = (block: HTMLElement, isSiteGenerating?: boolean): FunctionInfo => {
   const content = block.textContent?.trim() || '';
   const result: FunctionInfo = {
     hasFunctionCalls: false,
@@ -83,6 +83,8 @@ export const containsFunctionCalls = (block: HTMLElement): FunctionInfo => {
       const streamingBadge = codeHost?.shadowRoot?.querySelector('.streaming-status');
       if (streamingBadge && (streamingBadge.textContent || '').trim().length > 0) {
         hostStillStreaming = true;
+      } else if (isSiteGenerating !== undefined) {
+        hostStillStreaming = isSiteGenerating;
       } else {
         const activeAdapter = (window as any).mcpAdapter;
         if (activeAdapter && typeof activeAdapter.isGenerating === 'function' && activeAdapter.isGenerating()) {
