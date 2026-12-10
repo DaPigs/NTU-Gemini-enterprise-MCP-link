@@ -140,7 +140,7 @@ def truncate_and_spill_text(
     head_bytes: int = 128 * 1024,
     tail_bytes: int = 384 * 1024,
 ) -> str:
-    """Cap text output at <= max_bytes (default 512 KB: 128 KB head + 384 KB tail) and dump full output to C:\\temp\\mcp_logs."""
+    """Cap text output at <= max_bytes (default 512 KB: 128 KB head + 384 KB tail) and dump full output to log_dir (.mcp-runtime/logs)."""
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) <= max_bytes:
         return text

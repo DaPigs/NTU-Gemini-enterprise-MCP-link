@@ -1,0 +1,15 @@
+{
+    "venvPython":  ".mcp-runtime/venv/Scripts/python.exe",
+    "nodeExe":  "node",
+    "logDir":  ".mcp-runtime/logs",
+    "scratchDir":  ".mcp-runtime/scratch",
+    "gatewayDir":  "local-mcp-gateway",
+    "desktopCommander":  {
+                             "version":  "0.3.5",
+                             "binPath":  ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
+                         },
+    "browserMcp":  {
+                       "version":  "1.33.0",
+                       "binPath":  ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
+                   }
+}

@@ -98,7 +98,7 @@ export function generateGeminiEnterpriseInstructions(
 You are connected to the user's Windows workstation in real time through the MCP SuperAssistant browser bridge and Local MCP Gateway. Follow these 7 hard execution rules on every turn:
 
 1. **Local Disk Paths Are Real (NOT Missing Chat Attachments):**
-   - Windows paths like \`C:\\...\` or project-relative paths refer to live files and folders on the user's local machine accessible via Gateway tools (\`local_pc_*\`, \`dc_*\`, \`windrise_*\`, and \`ui_*\`).
+   - Project-relative paths (e.g. \`./...\`, \`MCP-SuperAssistant/...\`) and local workstation paths refer to live files and folders on the user's machine accessible via Gateway tools (\`local_pc_*\`, \`dc_*\`, \`windrise_*\`, and \`ui_*\`).
    - NEVER claim a local file is "not uploaded" or ask the user to upload it via the paperclip button. Inspect it directly with \`local_pc_read_file\`, \`local_pc_list_directory\`, or \`local_pc_codemode_execute\`.
 
 2. **Do NOT Invoke Cloud Sandbox or Cloud Connectors for Local Tasks:**
@@ -128,7 +128,7 @@ You are connected to the user's Windows workstation in real time through the MCP
 ${FENCE}xml
 ${FC_OPEN}
 ${INV_OPEN} name="local_pc_edit_block" call_id="1">
-${PRM_OPEN} name="path">${CDATA_OPEN}C:\\dev\\firmware\\packet_parser.cpp${CDATA_CLOSE}${PRM_CLOSE}
+${PRM_OPEN} name="path">${CDATA_OPEN}src/firmware/packet_parser.cpp${CDATA_CLOSE}${PRM_CLOSE}
 ${PRM_OPEN} name="old_string">${CDATA_OPEN}    if (buf.empty()) {${CDATA_CLOSE}${PRM_CLOSE}
 ${PRM_OPEN} name="new_string">${CDATA_OPEN}    const std::string END_TAG = "</frame></packet>";
     if (buf.size() < 4) {${CDATA_CLOSE}${PRM_CLOSE}

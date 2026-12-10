@@ -1,1 +1,8 @@
-/.mcp-runtime
+# Ignore local Python venv, npm packages, logs, and scratch scripts,
+# while tracking the portable relative runtime-manifest.json
+/.mcp-runtime/*
+!/.mcp-runtime/runtime-manifest.json
+
+# Python bytecode caches
+**/__pycache__/
+*.pyc

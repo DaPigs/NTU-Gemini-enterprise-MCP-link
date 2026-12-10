@@ -1,8 +1,10 @@
 # dependencies
 **/node_modules
 
-# build output
-**/dist
+# build output (root /dist is intentionally tracked so users can Load unpacked without pnpm install / pnpm build)
+packages/*/dist
+pages/*/dist
+chrome-extension/dist
 **/build
 **/dist-zip
 **/coverage

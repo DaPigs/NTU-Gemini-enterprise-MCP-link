@@ -5,9 +5,9 @@ Snapshot: 2026-12-10 (v2.1.0 Wave 2 — Optimizations 2 & 4 Completed) | Domain:
 
 ## 1. Objective & Scope
 - Core Goal: Maintain and optimize the **MCP SuperAssistant (`v0.7.3`)** Chrome MV3 extension and **Local MCP Gateway** for **Gemini Enterprise** (`vertexaisearch.cloud.google.com`), consolidating legacy userscript utilities (`ntu-gemini-auto-approve.user.js`) into the extension while resolving UI lag, reload side-effects, and multi-turn state bugs.
-- Workspace Roots:
-  - Extension Monorepo: `C:/Users/User/Desktop/python/school/ntu/Gemini-enterprise-MCP-link/MCP-SuperAssistant`
-  - Local Gateway Repo: `C:/Users/User/Desktop/python/school/ntu/Gemini-enterprise-MCP-link/local-mcp-gateway`
+- Workspace Roots (relative to repository root `./`):
+  - Extension Monorepo: `./MCP-SuperAssistant`
+  - Local Gateway Repo: `./local-mcp-gateway`
 - Completed Wave 1 Deliverables (Compiled in `dist/`, already live-tested):
   1. Appended host bridge specification below `\n\n---\n` with explicit header/footer notes stating the user's primary request is **above** the `---` divider.
   2. Added Turn-1 new-conversation auto-append when `mcpEnabled` and `autoInsert` are active.
@@ -38,7 +38,7 @@ Snapshot: 2026-12-10 (v2.1.0 Wave 2 — Optimizations 2 & 4 Completed) | Domain:
   - Live Browser Tab Access: The user has granted full permission to inspect and interact with an open Gemini Enterprise browser tab (`browser_*` / `windrise_*` tools), including loading the long-session reproduction URL.
 - Build & Tooling Gotchas `(verified)`:
   - Fast content bundle build (`~4s`): `pnpm --filter @extension/content-sc·ript build` inside `MCP-SuperAssistant`.
-  - Full monorepo build (`~25–35s`): `pnpm build` invokes `ba·sh ba·sh-sc·ripts/set_global_env.sh` and requires `C:/Program Files/Git/bin` and `C:/Program Files/Git/usr/bin` on `PATH` on Windows. Use `local_pc_start_process` for commands over `20s` because `local_pc_codemode_execute` enforces a `24.0s` default timeout.
+  - Full monorepo build (`~25–35s`): `pnpm build` invokes `ba·sh ba·sh-sc·ripts/set_global_env.sh` and requires Git `bin` and `usr/bin` (`%ProgramFiles%/Git/bin`) on `PATH` on Windows. Use `local_pc_start_process` for commands over `20s` because `local_pc_codemode_execute` enforces a `24.0s` default timeout.
   - Sequential Write-Before-Build: Finish `local_pc_write_file` / `local_pc_edit_block` calls in one turn, confirm byte counts in the returned result, and run build/process commands on the subsequent turn.
   - XML Parser Substring Caution: Never place literal closing `CD·ATA` terminators or literal closing `in·voke` / `fn_calls` tags inside file-write parameter strings, or the extension's parser will truncate the write; build those literals via string concatenation (`'</in' + 'voke>'`).
   - Input Validator Hygiene When Reading Source Files: Raw HTML/XML tags and DOM identifiers inside returned tool outputs can trip the host platform's input validator. When inspecting UI/DOM files, read targeted line slices via `local_pc_codemode_execute` in Python and replace angle brackets with `‹ ›` plus insert `·` into camelCase/reserved words before returning `result`.
@@ -129,7 +129,7 @@ Snapshot: 2026-12-10 (v2.1.0 Wave 2 — Optimizations 2 & 4 Completed) | Domain:
 #### B. Local Workstation Gateway (`local-mcp-gateway/`)
 12. **Native Workstation Tools & Global Output Cap (`512 KB` / `10,000` lines)**
     - Files: `local-mcp-gateway/gateway/config.py`, `middleware.py`, `native_tools.py` `(modified 2026-12-10)`
-    - Enforces a single global `max_output_bytes = 512 * 1024` (`524,288` bytes / `512 KB`, overridable via `MCP_MAX_OUTPUT_BYTES`), with `128 KB` head + `384 KB` tail spillover to `C:/temp/mcp_logs/`, and whole-line byte-budget pagination (`length = 10000` default) in `local_pc_read_file`.
+    - Enforces a single global `max_output_bytes = 512 * 1024` (`524,288` bytes / `512 KB`, overridable via `MCP_MAX_OUTPUT_BYTES`), with `128 KB` head + `384 KB` tail spillover to `.mcp-runtime/logs/`, and whole-line byte-budget pagination (`length = 10000` default) in `local_pc_read_file`.
 
 ### 4.3 Verified Root Causes vs. Unverified Investigation Targets
 - **Bug C Root Cause `(verified)`:** In `gemini-enterprise.adapter.ts` (`isNewConversationTurnOne()`, around line 325), `visibleUserQueries` queries `'div.query, .user-query, ucs-query'`, which matches `0` elements in Gemini Enterprise's actual Shadow DOM, so `!isLandingUrl && visibleUserQueries.length › 0` evaluates to `false` even when `pathname` is `/u/4/home/cid/.../r/session/‹id›`. Fix: immediately return `false` whenever `pathname` contains `/session/‹non-dash-id›`.

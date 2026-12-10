@@ -56,7 +56,7 @@ class NativeToolRegistry:
                 "name": "local_pc_read_file",
                 "description": (
                     "Read a local text file with line numbers (supports offset/length pagination so large files "
-                    "or C:\\temp\\mcp_logs\\*.log spillover dumps can be inspected cleanly)."
+                    "or .mcp-runtime/logs/*.log spillover dumps can be inspected cleanly)."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -724,7 +724,18 @@ class NativeToolRegistry:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         if os.name == "nt":
-            extra_bins = [r"C:\Program Files\Git\bin", r"C:\Program Files\Git\usr\bin"]
+            import shutil as _shutil
+
+            extra_bins: List[str] = []
+            git_exe = _shutil.which("git")
+            if git_exe:
+                git_root = Path(git_exe).resolve().parent.parent
+                extra_bins.extend([str(git_root / "bin"), str(git_root / "usr" / "bin")])
+            for env_key in ("ProgramFiles", "ProgramW6432", "LOCALAPPDATA"):
+                base = os.environ.get(env_key)
+                if base:
+                    git_dir = Path(base) / ("Programs/Git" if env_key == "LOCALAPPDATA" else "Git")
+                    extra_bins.extend([str(git_dir / "bin"), str(git_dir / "usr" / "bin")])
             cur_path = env.get("PATH", "")
             cur_lower = cur_path.lower()
             prepend = [b for b in extra_bins if Path(b).is_dir() and b.lower() not in cur_lower]
