@@ -481,9 +481,16 @@ export class AutomationService {
       }
 
       this.pendingSubmitTimer = null;
-      void this.handleAutoSubmit(detail);
+      void this.handleAutoSubmit(detail).finally(() => {
+        window.setTimeout(() => {
+          if (this.pendingSubmitTimer === null) {
+            (window as any).__mcpPendingAutoSubmit = false;
+          }
+        }, 600);
+      });
     };
 
+    (window as any).__mcpPendingAutoSubmit = true;
     this.pendingSubmitTimer = window.setTimeout(check, baseDelay);
   }
 
@@ -492,6 +499,7 @@ export class AutomationService {
    * Submits the current form after auto insertion
    */
   private async handleAutoSubmit(detail: ToolExecutionCompleteDetail): Promise<boolean> {
+    (window as any).__mcpPendingAutoSubmit = true;
     const preferences = await storeRefs.getUserPreferences?.();
     const delay = preferences?.autoSubmitDelay || 0;
 

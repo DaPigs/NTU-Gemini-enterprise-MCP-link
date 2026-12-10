@@ -387,7 +387,52 @@ class McpClient {
     // reach the background/MCP proxy. Same result shape as a real tool call.
     if (META_TOOLS.has(toolName)) {
       logMessage(`[McpClient] Handling meta-tool locally: ${toolName}`);
-      return runMetaTool(toolName, args || {});
+      const metaStartedAt = Date.now();
+      const metaExecId = `meta-${metaStartedAt}-${Math.random().toString(36).slice(2, 7)}`;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mcp:hud-tool-start', {
+            detail: { id: metaExecId, toolName, parameters: args || {}, startedAt: metaStartedAt },
+          }),
+        );
+      }
+      try {
+        const metaResult = await runMetaTool(toolName, args || {});
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('mcp:hud-tool-end', {
+              detail: {
+                id: metaExecId,
+                toolName,
+                parameters: args || {},
+                result: metaResult,
+                status: 'success',
+                startedAt: metaStartedAt,
+                durationMs: Math.max(1, Date.now() - metaStartedAt),
+              },
+            }),
+          );
+        }
+        return metaResult;
+      } catch (metaErr) {
+        const metaErrMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('mcp:hud-tool-end', {
+              detail: {
+                id: metaExecId,
+                toolName,
+                parameters: args || {},
+                error: metaErrMsg,
+                status: 'error',
+                startedAt: metaStartedAt,
+                durationMs: Math.max(1, Date.now() - metaStartedAt),
+              },
+            }),
+          );
+        }
+        throw metaErr;
+      }
     }
 
     // Validate connection status before making the call.
@@ -418,6 +463,14 @@ class McpClient {
 
     // Generate execution ID for tracking
     const executionId = useToolStore.getState().startToolExecution(toolName, args);
+    const hudStartedAt = Date.now();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('mcp:hud-tool-start', {
+          detail: { id: executionId, toolName, parameters: args || {}, startedAt: hudStartedAt },
+        }),
+      );
+    }
 
     try {
       const result = await contextBridge.sendMessage(
@@ -433,6 +486,23 @@ class McpClient {
       // browser tools: plain text starting with the tool name), not thrown errors —
       // append the schema hint here too so the model can self-correct.
       this.appendSchemaHint(toolName, result);
+
+      const resolvedIsError = !!(result && typeof result === 'object' && (result as any).isError === true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mcp:hud-tool-end', {
+            detail: {
+              id: executionId,
+              toolName,
+              parameters: args || {},
+              result,
+              status: resolvedIsError ? 'error' : 'success',
+              startedAt: hudStartedAt,
+              durationMs: Math.max(1, Date.now() - hudStartedAt),
+            },
+          }),
+        );
+      }
 
       // Update tool execution with success
       useToolStore.getState().completeToolExecution(executionId, result, 'success');
@@ -453,6 +523,22 @@ class McpClient {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logMessage(`[McpClient] Tool call failed: ${toolName} - ${errorMessage}`);
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mcp:hud-tool-end', {
+            detail: {
+              id: executionId,
+              toolName,
+              parameters: args || {},
+              error: errorMessage,
+              status: 'error',
+              startedAt: hudStartedAt,
+              durationMs: Math.max(1, Date.now() - hudStartedAt),
+            },
+          }),
+        );
+      }
 
       // Update tool execution with error
       useToolStore.getState().completeToolExecution(executionId, null, 'error', errorMessage);

@@ -1356,17 +1356,6 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           </button>
           <button
             className="mcp-hover-button"
-            onClick={handleAttach}
-            title="Attach instructions as file"
-            type="button"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style={{ flexShrink: 0 }}>
-              <path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"/>
-            </svg>
-            Attach
-          </button>
-          <button
-            className="mcp-hover-button"
             onClick={handleToggleSidebar}
             title={isSidebarVisible ? "Hide sidebar" : "Show sidebar"}
             type="button"
@@ -1604,25 +1593,6 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
                 onMouseLeave={e => (e.currentTarget.style.background = theme.secondaryBackground)}
                 type="button">
                 {insertStatus}
-              </button>
-              <button
-                className="mcp-instruction-btn"
-                style={{
-                  flex: 1,
-                  padding: '12px 0',
-                  fontSize: 14,
-                  fontWeight: 500,
-                  borderRadius: 8,
-                  border: `1px solid ${theme.borderColor}`,
-                  background: theme.secondaryBackground,
-                  cursor: 'pointer',
-                  color: theme.primaryText,
-                }}
-                onClick={handleAttach}
-                onMouseEnter={e => (e.currentTarget.style.background = theme.buttonBackground)}
-                onMouseLeave={e => (e.currentTarget.style.background = theme.secondaryBackground)}
-                type="button">
-                {attachStatus}
               </button>
             </div>
           </div>

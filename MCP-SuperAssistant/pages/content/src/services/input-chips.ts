@@ -86,7 +86,13 @@ function labelFor(source: ChipSource | undefined, text: string): string {
     default: {
       // Heuristic chain (sidebar + render_prescript callers can't pass a source).
       const lower = text.toLowerCase();
-      if (lower.includes('[start fresh session from here]') || lower.includes('<system>')) return 'MCP Instructions';
+      if (
+        lower.includes('[start fresh session from here]') ||
+        lower.includes('<system>') ||
+        lower.includes('[local mcp mode')
+      ) {
+        return 'MCP Instructions';
+      }
       const fr = text.match(/<function_result call_id="(\d+)"/);
       if (fr) return `Tool result #${fr[1]}`;
       const tabs = text.match(/^Attached (\d+) browser tabs?/);
@@ -249,11 +255,13 @@ class InputChipManager {
     if (options?.targetElement && options.targetElement !== anchors.input && !anchors.input.contains(options.targetElement)) {
       return false;
     }
+    const inferredSource: ChipSource =
+      options?.source ?? (text.toLowerCase().includes('[local mcp mode') ? 'instructions' : 'unknown');
     this.chips.push({
       id: crypto.randomUUID(),
-      label: options?.label ?? labelFor(options?.source, text),
+      label: options?.label ?? labelFor(inferredSource, text),
       text,
-      source: options?.source ?? 'unknown',
+      source: inferredSource,
     });
     this.adapter = adapter;
     this.ensureUI(anchors);
@@ -261,6 +269,11 @@ class InputChipManager {
     this.ensureWatchdog();
     telemetry('chip');
     return true;
+  }
+
+  /** True if an instructions chip is currently queued on the bar (prevents duplicate Turn-1 auto-insert). */
+  hasInstructionsChip(): boolean {
+    return this.chips.some(c => c.source === 'instructions');
   }
 
   /** Called from pilot submitForm (first line). Merges chips into the input via raw insertText, clears them, settles 300ms. */
