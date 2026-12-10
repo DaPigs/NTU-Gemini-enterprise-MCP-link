@@ -40,8 +40,26 @@ const SKIP_HUD_SHADOW_HOSTS = new Set([
   'md-focus-ring',
   'md-elevation',
   'md-icon',
+  'md-icon-button',
+  'md-filled-tonal-icon-button',
+  'md-filled-icon-button',
+  'md-outlined-icon-button',
   'md-circular-progress',
   'md-linear-progress',
+  'md-filled-button',
+  'md-outlined-button',
+  'md-text-button',
+  'ucs-prosemirror-editor',
+  'ucs-agent-thoughts',
+  'ucs-agent-thoughts-header',
+  'ucs-text-streamer',
+  'ucs-response-markdown',
+  'ucs-fast-markdown',
+  'ucs-code-block',
+  'ucs-markdown-table',
+  'ucs-query',
+  'ucs-citation-chips',
+  'ucs-quote-icon',
   'ucs-tooltip',
   'svg',
 ]);
@@ -54,6 +72,19 @@ const SKIP_HUD_SHADOW_IDS = new Set([
   'ge-ios-widget',
   'ge-done-popup',
 ]);
+
+const shouldSkipHudShadowHost = (el: Element | null | undefined): boolean => {
+  if (!el) return true;
+  const tag = el.localName || '';
+  return (
+    SKIP_HUD_SHADOW_IDS.has(el.id) ||
+    SKIP_HUD_SHADOW_HOSTS.has(tag) ||
+    tag.startsWith('md-') ||
+    el.classList.contains('function-block') ||
+    el.classList.contains('ge-stream-buffer-pill') ||
+    el.tagName === 'STYLE'
+  );
+};
 
 export type HudMode = 'idle' | 'working' | 'tool_call' | 'done';
 
@@ -649,11 +680,23 @@ export class GeminiEnterpriseHud {
     if (this.activeToolIds.size > 0) return true;
     if (((window as any).__mcpAutoExecScheduled || 0) > 0) return true;
     if (((window as any).__mcpExecPending || 0) > 0) return true;
-    for (const [root] of this.roots) {
-      try {
-        if (root.querySelector('.function-block.exec-running')) return true;
-      } catch {
-        // ignore
+    try {
+      if (document.querySelector('.function-block.exec-running')) return true;
+    } catch {
+      // ignore
+    }
+    const knownRoots = (window as any).__mcpKnownShadowRoots as Map<ShadowRoot, unknown> | undefined;
+    if (knownRoots && knownRoots.size > 0) {
+      const roots = Array.from(knownRoots.keys());
+      const checkCount = Math.min(roots.length, 16);
+      for (let i = roots.length - 1; i >= roots.length - checkCount; i--) {
+        const sr = roots.at(i);
+        if (!sr || !sr.host?.isConnected) continue;
+        try {
+          if (sr.querySelector('.function-block.exec-running')) return true;
+        } catch {
+          // ignore
+        }
       }
     }
     return false;
@@ -1748,13 +1791,23 @@ export class GeminiEnterpriseHud {
     };
 
     for (const [root, obs] of this.roots) {
-      if (root instanceof ShadowRoot && !root.host.isConnected) {
-        obs.disconnect();
-        this.roots.delete(root);
-        this.dirtyViolationRoots.delete(root);
-        continue;
+      if (root instanceof ShadowRoot) {
+        if (!root.host.isConnected || shouldSkipHudShadowHost(root.host)) {
+          obs.disconnect();
+          this.roots.delete(root);
+          this.dirtyViolationRoots.delete(root);
+          continue;
+        }
       }
-      if (!state.stop) {
+      const hostTag = root instanceof ShadowRoot ? root.host.localName : '';
+      const canContainStop =
+        !(root instanceof ShadowRoot) ||
+        hostTag === 'ucs-search-bar' ||
+        hostTag === 'ucs-omnibar' ||
+        hostTag === 'ucs-agent-bar' ||
+        hostTag === 'ucs-standalone-app';
+
+      if (!state.stop && canContainStop) {
         const stopBtns = root.querySelectorAll(STOP_SELECTOR);
         for (let i = 0; i < stopBtns.length; i++) {
           const btn = stopBtns[i];
@@ -1764,14 +1817,16 @@ export class GeminiEnterpriseHud {
           }
         }
       }
-      const liveCards = root.querySelectorAll(LIVE_CARD_SELECTOR);
-      for (let i = 0; i < liveCards.length; i++) {
-        const card = liveCards[i];
-        if (!this.hasVisibilityBlocker(card)) {
-          state.cards.add(card);
+      if (hostTag !== 'ucs-banned-answer' && hostTag !== 'ucs-search-bar') {
+        const liveCards = root.querySelectorAll(LIVE_CARD_SELECTOR);
+        for (let i = 0; i < liveCards.length; i++) {
+          const card = liveCards[i];
+          if (!this.hasVisibilityBlocker(card)) {
+            state.cards.add(card);
+          }
         }
       }
-      if (root instanceof ShadowRoot && root.host?.localName === 'ucs-summary') {
+      if (hostTag === 'ucs-summary') {
         const summaryStatuses = root.querySelectorAll(STATUS_SELECTOR);
         for (let i = 0; i < summaryStatuses.length; i++) {
           const st = summaryStatuses[i];
@@ -1899,9 +1954,17 @@ export class GeminiEnterpriseHud {
       (window as any).__mcpDeferredToolCallPending === true;
 
     if (isBusy) {
-      if (this.scanQueued) return;
-      this.scanQueued = true;
-      this.scanChannel.port2.postMessage(null);
+      const elapsed = Date.now() - this.lastScanAt;
+      if (elapsed >= 120 && !this.scanQueued) {
+        this.scanQueued = true;
+        this.scanChannel.port2.postMessage(null);
+        return;
+      }
+      if (this.scanTimer !== null) return;
+      this.scanTimer = window.setTimeout(() => {
+        this.scanTimer = null;
+        if (this.active) this.scanConversation();
+      }, Math.max(25, 120 - elapsed));
       return;
     }
 
@@ -1910,31 +1973,25 @@ export class GeminiEnterpriseHud {
     this.scanTimer = window.setTimeout(() => {
       this.scanTimer = null;
       if (this.active) this.scanConversation();
-    }, 80);
+    }, 100);
   }
 
   private discoverShadowRoots(root: Document | ShadowRoot | Element): void {
     if (root instanceof Element) {
-      if (
-        SKIP_HUD_SHADOW_IDS.has(root.id) ||
-        SKIP_HUD_SHADOW_HOSTS.has(root.localName) ||
-        root.classList.contains('function-block') ||
-        root.tagName === 'STYLE'
-      ) {
+      if (shouldSkipHudShadowHost(root)) {
         return;
       }
       if (root.shadowRoot) {
         this.observeRoot(root.shadowRoot);
       }
+      if (root.childElementCount === 0) {
+        return;
+      }
     }
     const all = root.querySelectorAll('*');
     for (let i = 0; i < all.length; i++) {
       const child = all[i];
-      if (
-        child.shadowRoot &&
-        !SKIP_HUD_SHADOW_IDS.has(child.id) &&
-        !SKIP_HUD_SHADOW_HOSTS.has(child.localName)
-      ) {
+      if (child.shadowRoot && !shouldSkipHudShadowHost(child)) {
         this.observeRoot(child.shadowRoot);
       }
     }
@@ -1942,6 +1999,7 @@ export class GeminiEnterpriseHud {
 
   private observeRoot(root: Document | ShadowRoot): void {
     if (this.roots.has(root)) return;
+    if (root instanceof ShadowRoot && shouldSkipHudShadowHost(root.host)) return;
     this.dirtyViolationRoots.add(root);
     const observer = new MutationObserver(records => {
       let hasRelevant = false;
@@ -1953,7 +2011,7 @@ export class GeminiEnterpriseHud {
             : record.target.parentElement;
         if (
           target?.closest(
-            'head, #ge-ios-widget, #ge-done-popup, #ge-tool-log-host, #mcp-sidebar-shadow-host, #mcp-input-chips-host, #mcp-input-chips-overlay, .function-block',
+            'head, #ge-ios-widget, #ge-done-popup, #ge-tool-log-host, #mcp-sidebar-shadow-host, #mcp-input-chips-host, #mcp-input-chips-overlay, .function-block, .ge-stream-buffer-pill, [contenteditable="true"], .ProseMirror, div.query, .user-query, ucs-query, ucs-agent-thoughts',
           ) ||
           target?.tagName === 'STYLE'
         ) {
@@ -2110,7 +2168,7 @@ export class GeminiEnterpriseHud {
       const nativeAttachShadow = Element.prototype.attachShadow;
       Element.prototype.attachShadow = function (init: ShadowRootInit): ShadowRoot {
         const root = nativeAttachShadow.call(this, init);
-        if (self.active && root.mode === 'open' && this.isConnected && this.id !== 'ge-tool-log-host') {
+        if (self.active && root.mode === 'open' && this.isConnected && !shouldSkipHudShadowHost(this)) {
           self.observeRoot(root);
           self.scheduleScan();
         }

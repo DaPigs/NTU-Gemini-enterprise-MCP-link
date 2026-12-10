@@ -153,6 +153,29 @@ export const safelySetContent = (
 /**
  * Recursively query the first matching element across open ShadowRoots (up to maxDepth).
  */
+const SKIP_DEEP_SHADOW_IDS = new Set([
+  'mcp-sidebar-shadow-host',
+  'ge-tool-log-host',
+  'mcp-input-chips-host',
+  'mcp-input-chips-overlay',
+  'ge-ios-widget',
+  'ge-done-popup',
+]);
+
+const shouldSkipDeepShadowHost = (el: Element): boolean => {
+  const tag = el.localName || '';
+  return (
+    SKIP_DEEP_SHADOW_IDS.has(el.id) ||
+    tag.startsWith('md-') ||
+    tag === 'ucs-tooltip' ||
+    tag === 'ucs-agent-thoughts' ||
+    tag === 'ucs-agent-thoughts-header' ||
+    tag === 'ucs-citation-chips' ||
+    tag === 'ucs-quote-icon' ||
+    tag === 'svg'
+  );
+};
+
 export const querySelectorDeep = <T extends Element = Element>(
   selector: string,
   root: ParentNode = document,
@@ -166,10 +189,29 @@ export const querySelectorDeep = <T extends Element = Element>(
   }
   if (maxDepth <= 0) return null;
 
+  if (typeof window !== 'undefined' && root === document) {
+    const knownRoots = (window as any).__mcpKnownShadowRoots as Map<ShadowRoot, unknown> | undefined;
+    if (knownRoots && knownRoots.size > 0) {
+      const roots = Array.from(knownRoots.keys());
+      for (let i = roots.length - 1; i >= 0; i--) {
+        const sr = roots.at(i);
+        if (!sr || !sr.host?.isConnected) continue;
+        try {
+          const hit = sr.querySelector<T>(selector);
+          if (hit) return hit;
+        } catch {
+          // Ignore selector errors
+        }
+      }
+      return null;
+    }
+  }
+
   const elements = root.querySelectorAll('*');
   for (let i = 0; i < elements.length; i++) {
-    const sr = (elements[i] as HTMLElement).shadowRoot;
-    if (sr) {
+    const el = elements[i] as HTMLElement;
+    const sr = el.shadowRoot;
+    if (sr && !shouldSkipDeepShadowHost(el)) {
       const found = querySelectorDeep<T>(selector, sr, maxDepth - 1);
       if (found) return found;
     }
@@ -188,7 +230,7 @@ export const querySelectorAllDeep = <T extends Element = Element>(
   const results: T[] = [];
   const seen = new Set<T>();
 
-  const visit = (node: ParentNode, depth: number): void => {
+  const collectFrom = (node: ParentNode): void => {
     try {
       const matches = node.querySelectorAll<T>(selector);
       for (let i = 0; i < matches.length; i++) {
@@ -201,12 +243,30 @@ export const querySelectorAllDeep = <T extends Element = Element>(
     } catch {
       // Ignore selector errors
     }
+  };
+
+  if (typeof window !== 'undefined' && root === document) {
+    const knownRoots = (window as any).__mcpKnownShadowRoots as Map<ShadowRoot, unknown> | undefined;
+    if (knownRoots && knownRoots.size > 0) {
+      collectFrom(document);
+      for (const sr of knownRoots.keys()) {
+        if (sr.host?.isConnected) {
+          collectFrom(sr);
+        }
+      }
+      return results;
+    }
+  }
+
+  const visit = (node: ParentNode, depth: number): void => {
+    collectFrom(node);
     if (depth <= 0) return;
 
     const elements = node.querySelectorAll('*');
     for (let i = 0; i < elements.length; i++) {
-      const sr = (elements[i] as HTMLElement).shadowRoot;
-      if (sr) {
+      const el = elements[i] as HTMLElement;
+      const sr = el.shadowRoot;
+      if (sr && !shouldSkipDeepShadowHost(el)) {
         visit(sr, depth - 1);
       }
     }

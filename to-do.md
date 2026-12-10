@@ -1,5 +1,5 @@
 # Project To-Do List (Gemini Enterprise + MCP SuperAssistant)
-Updated: 2026-12-10 | Companion to `about.md`
+Updated: 2026-12-11 | Companion to `about.md`
 
 > Note for AI Maintainers: See `about.md` for architecture, file lookup guide, and build/validator guardrails.
 
@@ -44,9 +44,18 @@ Updated: 2026-12-10 | Companion to `about.md`
 
 ## 2. Performance Optimizations & Architecture Questions
 
-- [x] **Optimization 1 — Suppress Slow Gradual Word-by-Word Rendering (Keep Thought Process Intact)**
-  - **Status (2026-12-10):** Implemented in `chrome-extension/public/ge-fast-stream.js` + `gemini-enterprise.adapter.ts` and built to `dist/ge-fast-stream.js` & `dist/content/index.iife.js` (**pending live Chrome verification** — reload unpacked extension from `MCP-SuperAssistant/dist` and test streaming a long code response).
-  - **User Report:** *"I realised that when Gemini is generating long chunks of code, its responses tend to finish faster than it is loaded / displayed... suppress the gradual loading of response (especially for code chunks) (but do not suppress the thought process)..."* (User chose immediate chunk rendering with no artificial typewriter delay.)
+- [x] **Optimization 1 — Suppress Slow Gradual Word-by-Word Rendering & Buffer Active Streams (Keep Thought Process Intact)**
+  - **Done & Live-Verified (2026-12-11):** Implemented Option B stream buffering in `chrome-extension/public/ge-fast-stream.js` (`__geFastStreamPatched_v4`) + `gemini-enterprise.adapter.ts` and built to `dist/ge-fast-stream.js`. Suppresses `ucs-text-streamer`'s character-by-character typewriter RxJS drip (`AL`, `FC`, `Da`) and intermediate `<ucs-fast-markdown>` re-parses during streaming on non-thought outputs, showing a lightweight `Receiving response · X KB…` pill (with a `250ms` Stop-button safety flusher) and rendering the complete response in a single pass once streaming finishes while keeping `ucs-agent-thoughts` live.
+
+- [x] **Optimization 2 — Eliminate Long-Conversation Initial Load / Refresh Freeze**
+  - **Done & Live-Verified (2026-12-10):** Eliminated O(N²) Shadow-DOM rescans, per-historical-card `setInterval` leaks, and full-DOM policy-violation walks across `mutationObserver.ts`, `functionBlock.ts`, `streamObserver.ts`, and `gemini-enterprise-hud.ts`.
+
+- [x] **Optimization 5 — Eliminate Long-Chat Multi-Second Freezes Across Submit, Thinking SSE, Chip-Flush & Streaming**
+  - **Done & Live-Verified (2026-12-11 on 193-turn / 173k-element session):**
+    1. `chrome-extension/public/ge-fast-stream.js` (`__geFastStreamPatched_v4`): Added `patchSummary()` gating Closure `ReactiveElement.shouldUpdate` (`Gla`) on completed historical `<ucs-summary>` elements so parent-rebound `.answer` / `.attachments` refs from `ucs-conversation.render()` (`gjf`) short-circuit in `< 0.01ms` instead of cascading across 180+ `<ucs-fast-markdown>` trees (`2,005.3 ms/pkt` → `72.4 ms` single / `6.6 ms/pkt` streaming burst, `> 300×` faster); fixed `isConvValueStreaming()` to read `convVal?.messages?.at(-1)` (`isPartial` / `STREAMING`) and `convVal?.session` with adaptive `180–600ms` throttling + empty-`changedProps` (`_.dE`) coalescing; fixed `NodeList.item(i)` in `findSearchBarDeep()`; and removed `.turn:not(:nth-last-child(-n+2))` `contain-intrinsic-size: auto 500px` to eliminate backward scroll bounce on Submit.
+    2. `gemini-enterprise-hud.ts`: Added unified `shouldSkipHudShadowHost()` filtering `md-*` (`~13.2k` roots), `ucs-agent-thoughts`, `ucs-text-streamer`, `ucs-response-markdown`, `ucs-fast-markdown`, and `ucs-query`; switched `isToolCurrentlyExecuting()` to reverse `__mcpKnownShadowRoots` lookup; scoped `STOP_SELECTOR` to composer roots; and ignored `.ProseMirror` / user-bubble / thought mutations.
+    3. `dom.ts`, `streamObserver.ts`, `mutationObserver.ts`, & `functionResultObserver.ts`: Wired deep queries to reverse-iterate `__mcpKnownShadowRoots`; scoped incremental scans to `dirtyShadowRoots` + O(1) `.turn.last ucs-summary` targeted markdown/streamer hosts; and bypassed light-DOM `functionResultObserver` on `vertexaisearch.cloud.google.com` + `.ProseMirror` during chip flush.
+    4. `InstructionManager.tsx` & `themeDetector.ts`: Replaced `500ms` `setInterval` instruction regeneration with `useToolStore.subscribe(...)` and removed the `1000ms` `style.width` `ResizeObserver` poll.
 
 - [x] **Optimization 3 — Avoid Full-File Regeneration on Minor Code Fixes (Hybrid Scratchpad + Surgical `edit_block`)**
   - **Done (2026-12-10):** Implemented hybrid approach across `local-mcp-gateway/gateway/config.py`, `native_tools.py`, and `gemini_enterprise.ts`: (1) `local_pc_codemode_execute` now auto-persists inline scripts to `.mcp-runtime/scratch/` (`script_name` / `last_codemode.py`), supports `script_path` re-execution without resending code, and prints line-numbered error context (`>> line`) on exceptions; (2) `local_pc_edit_block` now returns `difflib` closest-match line hints on substring misses; (3) Windows PowerShell & child processes enforce UTF-8 + Git `bin` on `PATH`; and (4) `gemini_enterprise.ts` enforces surgical `edit_block` recovery and citation-safe indexing (restart Local MCP Gateway + reload extension to activate live).

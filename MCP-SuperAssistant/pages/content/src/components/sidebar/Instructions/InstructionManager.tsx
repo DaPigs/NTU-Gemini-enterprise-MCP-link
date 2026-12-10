@@ -219,32 +219,33 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     logMessage(`[InstructionManager] Instructions updated (${instructions.length} chars)`);
   }, [instructions]);
 
-  // Enhanced tool enablement change detection using a simpler approach
+  // Event-driven Zustand store subscription (replaces 500ms polling interval)
   useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
-    
-    // Create a function to check for changes and update instructions
-    const checkAndUpdateInstructions = () => {
-      if (isEditing || hasManualOverride) {
+    let prevEnabledRef = useToolStore.getState().enabledTools;
+    let prevToolsRef = useToolStore.getState().availableTools;
+
+    const unsubscribe = useToolStore.subscribe(state => {
+      if (state.enabledTools === prevEnabledRef && state.availableTools === prevToolsRef) {
         return;
       }
-      if (tools.length > 0) {
-        const newInstructions = generateCurrentInstructions();
-        if (newInstructions !== instructions) {
-          logMessage('[InstructionManager] Detected tool enablement change, updating instructions');
-          setInstructions(newInstructions);
-          instructionsState.setInstructions(newInstructions);
-        }
+      prevEnabledRef = state.enabledTools;
+      prevToolsRef = state.availableTools;
+      if (isEditing || hasManualOverride || tools.length === 0) {
+        return;
       }
-    };
+      const nextText = generateCurrentInstructions();
+      setInstructions(prev => {
+        if (prev !== nextText) {
+          logMessage('[InstructionManager] Store tool enablement changed, updating instructions');
+          instructionsState.setInstructions(nextText);
+          return nextText;
+        }
+        return prev;
+      });
+    });
 
-    // Set up a periodic check (every 500ms) to catch any missed updates
-    timeoutId = setInterval(checkAndUpdateInstructions, 500);
-
-    return () => {
-      clearInterval(timeoutId);
-    };
-  }, [tools.length, generateCurrentInstructions, instructions, isEditing, hasManualOverride]);
+    return unsubscribe;
+  }, [tools.length, generateCurrentInstructions, isEditing, hasManualOverride]);
 
   // Update global state when local state changes - separate effect for reliability
   useEffect(() => {

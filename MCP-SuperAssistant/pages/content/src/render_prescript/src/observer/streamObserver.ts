@@ -33,13 +33,30 @@ const queryDeepInStream = <T extends Element = HTMLElement>(selector: string, co
   if (direct || !(typeof window !== 'undefined' && window.location.hostname.includes('vertexaisearch.cloud.google.com'))) {
     return direct;
   }
+  const knownRoots = (window as any).__mcpKnownShadowRoots as Map<ShadowRoot, unknown> | undefined;
+  if (knownRoots && knownRoots.size > 0) {
+    const roots = Array.from(knownRoots.keys());
+    for (let i = roots.length - 1; i >= 0; i--) {
+      const sr = roots.at(i);
+      if (sr && sr.host?.isConnected) {
+        try {
+          const hit = sr.querySelector<T>(selector);
+          if (hit) return hit;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  }
   const walk = (r: Document | ShadowRoot): T | null => {
     const hit = r.querySelector<T>(selector);
     if (hit) return hit;
     const elements = r.querySelectorAll('*');
     for (let i = 0; i < elements.length; i++) {
       const el = elements[i];
-      if (el.shadowRoot && !SKIP_SHADOW_IDS.has(el.id) && !SKIP_SHADOW_HOSTS.has(el.localName)) {
+      const tag = el.localName || '';
+      if (el.shadowRoot && !SKIP_SHADOW_IDS.has(el.id) && !SKIP_SHADOW_HOSTS.has(tag) && !tag.startsWith('md-')) {
         const sub = walk(el.shadowRoot);
         if (sub) return sub;
       }

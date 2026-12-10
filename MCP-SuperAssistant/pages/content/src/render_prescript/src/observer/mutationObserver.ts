@@ -45,6 +45,7 @@ const isShadowDomSite = (): boolean =>
   typeof window !== 'undefined' && window.location.hostname.includes('vertexaisearch.cloud.google.com');
 
 const shadowRootObservers = new Map<ShadowRoot, MutationObserver>();
+const dirtyShadowRoots = new Set<ShadowRoot>();
 
 const SKIP_SHADOW_HOSTS = new Set([
   'md-ripple',
@@ -53,6 +54,16 @@ const SKIP_SHADOW_HOSTS = new Set([
   'md-icon',
   'md-circular-progress',
   'md-linear-progress',
+  'md-filled-tonal-icon-button',
+  'md-icon-button',
+  'md-filled-button',
+  'md-outlined-button',
+  'ucs-prosemirror-editor',
+  'ucs-search-bar',
+  'ucs-agent-thoughts',
+  'ucs-agent-thoughts-header',
+  'ucs-citation-chips',
+  'ucs-quote-icon',
   'ucs-tooltip',
   'svg',
 ]);
@@ -62,9 +73,49 @@ const SKIP_SHADOW_IDS = new Set([
   'ge-tool-log-host',
   'mcp-input-chips-host',
   'mcp-input-chips-overlay',
+  'ge-ios-widget',
+  'ge-done-popup',
 ]);
 
-const querySelectorAllDeep = <T extends Element = HTMLElement>(selector: string): T[] => {
+const shouldSkipShadowHost = (el: Element): boolean => {
+  const tag = el.localName || '';
+  return SKIP_SHADOW_IDS.has(el.id) || SKIP_SHADOW_HOSTS.has(tag) || tag.startsWith('md-');
+};
+
+const ACTIVE_SUMMARY_SHADOW_HOST_SELECTOR =
+  'ucs-text-streamer, ucs-response-markdown, ucs-fast-markdown, ucs-markdown, ucs-code-block, ucs-a2ui-container';
+
+const collectLatestSummaryShadowRoots = (into: Set<Document | ShadowRoot>): void => {
+  for (const [sr] of shadowRootObservers) {
+    if (sr.host?.isConnected && sr.host.localName === 'ucs-conversation') {
+      let latest: Element | null = sr.querySelector('.turn.last ucs-summary');
+      if (!latest) {
+        const summaries = sr.querySelectorAll('ucs-summary');
+        latest = summaries.length > 0 ? summaries.item(summaries.length - 1) : null;
+      }
+      if (!latest) continue;
+      const walkSubtree = (el: Element) => {
+        if (shouldSkipShadowHost(el)) return;
+        if (el.shadowRoot) {
+          into.add(el.shadowRoot);
+          const inner = el.shadowRoot.querySelectorAll(ACTIVE_SUMMARY_SHADOW_HOST_SELECTOR);
+          for (let i = 0; i < inner.length; i++) {
+            const child = inner[i];
+            if (child.shadowRoot && !shouldSkipShadowHost(child)) {
+              walkSubtree(child);
+            }
+          }
+        }
+      };
+      walkSubtree(latest);
+    }
+  }
+};
+
+const querySelectorAllDeep = <T extends Element = HTMLElement>(
+  selector: string,
+  scopedRoots: ReadonlySet<Document | ShadowRoot> | null = null,
+): T[] => {
   if (!isShadowDomSite()) {
     return Array.from(document.querySelectorAll<T>(selector));
   }
@@ -86,12 +137,21 @@ const querySelectorAllDeep = <T extends Element = HTMLElement>(selector: string)
     }
   };
 
+  if (scopedRoots) {
+    for (const r of scopedRoots) {
+      if (r instanceof ShadowRoot && !r.host?.isConnected) continue;
+      queryRoot(r);
+    }
+    return out;
+  }
+
   if (shadowRootObservers.size > 0) {
     queryRoot(document);
     for (const [sr, obs] of shadowRootObservers) {
       if (!sr.host?.isConnected) {
         obs.disconnect();
         shadowRootObservers.delete(sr);
+        dirtyShadowRoots.delete(sr);
         continue;
       }
       queryRoot(sr);
@@ -104,7 +164,7 @@ const querySelectorAllDeep = <T extends Element = HTMLElement>(selector: string)
     const all = root.querySelectorAll('*');
     for (let i = 0; i < all.length; i++) {
       const el = all[i];
-      if (el.shadowRoot && !SKIP_SHADOW_IDS.has(el.id) && !SKIP_SHADOW_HOSTS.has(el.localName)) {
+      if (el.shadowRoot && !shouldSkipShadowHost(el)) {
         walk(el.shadowRoot);
       }
     }
@@ -418,9 +478,25 @@ const continueChunkedProcessing = async (
   }
 };
 
+let shadowScanTimer: ReturnType<typeof setTimeout> | null = null;
+
 const scheduleMicrotaskScan = (): void => {
   if (isChunking) {
     rescanAfterChunk = true;
+    return;
+  }
+  if (isShadowDomSite()) {
+    if (shadowScanTimer !== null) return;
+    shadowScanTimer = setTimeout(() => {
+      shadowScanTimer = null;
+      if (isChunking) {
+        rescanAfterChunk = true;
+        return;
+      }
+      if (!isProcessing) {
+        checkForUnprocessedFunctionCalls();
+      }
+    }, 80);
     return;
   }
   if (microtaskScanQueued) return;
@@ -469,11 +545,24 @@ export const checkForUnprocessedFunctionCalls = (isInitialScan = false): number 
     }
   }
 
-  // Get all pre/code elements in the document that might contain function calls
+  // Incremental passes on Shadow DOM sites scan ONLY dirty ShadowRoots + the latest ucs-summary subtree
+  let scopedRoots: Set<Document | ShadowRoot> | null = null;
+  if (!isInitialScan && isShadowDomSite() && shadowRootObservers.size > 0) {
+    scopedRoots = new Set<Document | ShadowRoot>([document]);
+    for (const sr of dirtyShadowRoots) {
+      if (sr.host?.isConnected) {
+        scopedRoots.add(sr);
+      }
+    }
+    dirtyShadowRoots.clear();
+    collectLatestSummaryShadowRoots(scopedRoots);
+  }
+
+  // Get all pre/code elements in the document (or scoped roots) that might contain function calls
   const unprocessed: HTMLElement[] = [];
   const seen = new Set<HTMLElement>();
   for (const selector of CONFIG.targetSelectors) {
-    const found = querySelectorAllDeep<HTMLElement>(selector);
+    const found = querySelectorAllDeep<HTMLElement>(selector, scopedRoots);
     for (let i = 0; i < found.length; i++) {
       const el = found[i];
       if (!seen.has(el) && !processedElements.has(el) && !el.closest('.function-block')) {
@@ -578,7 +667,14 @@ export const startDirectMonitoring = (): void => {
       // so streaming chunks don't trigger a full-document rescan (O(n²) with chat length).
       const t: Node = mutation.target;
       const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
-      if (el && (el.closest('[data-monitored-node]') || el.closest('.function-block'))) continue;
+      if (
+        el &&
+        el.closest(
+          '[data-monitored-node], .function-block, .ge-stream-buffer-pill, [contenteditable="true"], .ProseMirror, div.query, .user-query, ucs-query, #mcp-sidebar-shadow-host, #ge-tool-log-host, #mcp-input-chips-host, #mcp-input-chips-overlay, #ge-ios-widget',
+        )
+      ) {
+        continue;
+      }
 
       // Check if any added nodes might contain function calls
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
@@ -635,15 +731,17 @@ export const startDirectMonitoring = (): void => {
     const attachShadowObservers = (root: Document | ShadowRoot | Element) => {
       if (root instanceof Element) {
         if (
-          SKIP_SHADOW_IDS.has(root.id) ||
-          SKIP_SHADOW_HOSTS.has(root.localName) ||
+          shouldSkipShadowHost(root) ||
           root.classList.contains('function-block') ||
+          root.classList.contains('ge-stream-buffer-pill') ||
           root.tagName === 'STYLE'
         ) {
           return;
         }
         if (root.shadowRoot) {
-          if (!shadowRootObservers.has(root.shadowRoot)) {
+          const targetShadow = root.shadowRoot;
+          if (!shadowRootObservers.has(targetShadow)) {
+            dirtyShadowRoots.add(targetShadow);
             const srObs = new MutationObserver(mutations => {
               let hasRelevantMutation = false;
               for (let i = 0; i < mutations.length; i++) {
@@ -653,8 +751,10 @@ export const startDirectMonitoring = (): void => {
                 if (
                   el &&
                   (el.tagName === 'STYLE' ||
-                    el.closest('[data-monitored-node]') ||
-                    el.closest('.function-block'))
+                    el.classList.contains('ge-stream-buffer-pill') ||
+                    el.closest(
+                      '[data-monitored-node], .function-block, .ge-stream-buffer-pill, [contenteditable="true"], .ProseMirror, div.query, .user-query, ucs-query',
+                    ))
                 ) {
                   continue;
                 }
@@ -667,14 +767,28 @@ export const startDirectMonitoring = (): void => {
                       if (
                         addedEl.tagName === 'STYLE' ||
                         addedEl.classList.contains('function-block') ||
-                        SKIP_SHADOW_IDS.has(addedEl.id)
+                        addedEl.classList.contains('ge-stream-buffer-pill') ||
+                        shouldSkipShadowHost(addedEl)
                       ) {
                         continue;
                       }
+                      const hadCountBefore = shadowRootObservers.size;
                       attachShadowObservers(addedEl);
-                      hasRelevantMutation = true;
+                      if (
+                        shadowRootObservers.size > hadCountBefore ||
+                        targetSel.some(sel => addedEl.matches(sel)) ||
+                        (addedEl.childElementCount > 0 && addedEl.querySelector(targetSelJoined) !== null) ||
+                        (addedEl.childElementCount === 0 && hasCallPattern(addedEl.textContent || ''))
+                      ) {
+                        hasRelevantMutation = true;
+                      }
                     } else if (n.nodeType === Node.TEXT_NODE) {
-                      hasRelevantMutation = true;
+                      if (
+                        (el && el.closest(targetSelJoined)) ||
+                        hasCallPattern(n.textContent || '')
+                      ) {
+                        hasRelevantMutation = true;
+                      }
                     }
                   }
                 } else if (m.type === 'characterData') {
@@ -685,27 +799,33 @@ export const startDirectMonitoring = (): void => {
               }
 
               if (hasRelevantMutation) {
+                dirtyShadowRoots.add(targetShadow);
                 scheduleMicrotaskScan();
               }
             });
-            srObs.observe(root.shadowRoot, observerInit);
-            shadowRootObservers.set(root.shadowRoot, srObs);
+            srObs.observe(targetShadow, observerInit);
+            shadowRootObservers.set(targetShadow, srObs);
           }
-          attachShadowObservers(root.shadowRoot);
+          attachShadowObservers(targetShadow);
         }
+      }
+
+      if (root instanceof Element && root.childElementCount === 0) {
+        return;
       }
 
       const children = root.querySelectorAll?.('*');
       if (children) {
         for (let i = 0; i < children.length; i++) {
           const child = children[i];
-          if (child.shadowRoot && !SKIP_SHADOW_IDS.has(child.id) && !SKIP_SHADOW_HOSTS.has(child.localName)) {
+          if (child.shadowRoot && !shouldSkipShadowHost(child)) {
             attachShadowObservers(child);
           }
         }
       }
     };
 
+    (window as any).__mcpKnownShadowRoots = shadowRootObservers;
     (window as any).__mcpAttachShadowObservers = () => attachShadowObservers(document);
     attachShadowObservers(document);
 
@@ -713,6 +833,10 @@ export const startDirectMonitoring = (): void => {
     rootDiscoveryObserver = new MutationObserver(mutations => {
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
+        const target = m.target.nodeType === Node.ELEMENT_NODE ? (m.target as Element) : m.target.parentElement;
+        if (target?.closest('[contenteditable="true"], .ProseMirror, #mcp-sidebar-shadow-host, #ge-tool-log-host')) {
+          continue;
+        }
         for (let j = 0; j < m.addedNodes.length; j++) {
           const n = m.addedNodes[j];
           if (n.nodeType === Node.ELEMENT_NODE) {
@@ -749,6 +873,7 @@ export const stopDirectMonitoring = (): void => {
   }
   shadowRootObservers.forEach(obs => obs.disconnect());
   shadowRootObservers.clear();
+  dirtyShadowRoots.clear();
 
   // Disconnect all streaming observers
   streamingObservers.forEach(observer => observer.disconnect());

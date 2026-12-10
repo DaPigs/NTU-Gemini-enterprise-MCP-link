@@ -46,6 +46,10 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   private injectionInterval: ReturnType<typeof setInterval> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private hud: GeminiEnterpriseHud | null = null;
+  private cachedSearchBar: HTMLElement | null = null;
+  private cachedEditor: HTMLElement | null = null;
+  private lastGeneratingCheckAt = 0;
+  private lastGeneratingResult = false;
 
   // Turn-1 New-Conversation Auto-Insert, Page-Load History Guard & Violation Recovery guards
   private isInterceptingTurnOne = false;
@@ -294,6 +298,14 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     'mcp-input-chips-overlay',
   ]);
 
+  private getSearchBar(): HTMLElement | null {
+    if (this.cachedSearchBar && this.cachedSearchBar.isConnected) {
+      return this.cachedSearchBar;
+    }
+    this.cachedSearchBar = this.queryDeep<HTMLElement>('ucs-search-bar');
+    return this.cachedSearchBar;
+  }
+
   private queryAllDeep<T extends Element = HTMLElement>(
     selector: string,
     root: Document | ShadowRoot | Element = document,
@@ -301,7 +313,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     const results: T[] = [];
     const seen = new Set<Element>();
 
-    const visit = (node: Document | ShadowRoot | Element) => {
+    const collectFrom = (node: Document | ShadowRoot | Element) => {
       try {
         const matched = node.querySelectorAll<T>(selector);
         for (let i = 0; i < matched.length; i++) {
@@ -314,14 +326,45 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       } catch {
         // Ignore invalid selector on intermediate root
       }
+    };
 
+    // Fast path: reuse cached open ShadowRoots map when available instead of O(DOM) querySelectorAll('*')
+    const knownRoots = (window as any).__mcpKnownShadowRoots as Map<ShadowRoot, unknown> | undefined;
+    if (root === document && knownRoots && knownRoots.size > 0) {
+      collectFrom(document);
+      for (const sr of knownRoots.keys()) {
+        if (sr.host?.isConnected) {
+          collectFrom(sr);
+        }
+      }
+      const sb =
+        selector === 'ucs-search-bar'
+          ? (this.cachedSearchBar?.isConnected ? this.cachedSearchBar : null)
+          : this.getSearchBar();
+      if (sb?.shadowRoot) {
+        collectFrom(sb.shadowRoot);
+        const pmHost = sb.shadowRoot.querySelector('ucs-prosemirror-editor');
+        if (pmHost?.shadowRoot) {
+          collectFrom(pmHost.shadowRoot);
+        }
+      }
+      return results;
+    }
+
+    const visit = (node: Document | ShadowRoot | Element) => {
+      collectFrom(node);
+      if (node instanceof Element && node.childElementCount === 0) {
+        return;
+      }
       const all = node.querySelectorAll('*');
       for (let i = 0; i < all.length; i++) {
         const el = all[i];
+        const tag = el.localName || '';
         if (
           el.shadowRoot &&
           !GeminiEnterpriseAdapter.SKIP_SHADOW_IDS.has(el.id) &&
-          !GeminiEnterpriseAdapter.SKIP_SHADOW_HOSTS.has(el.localName)
+          !GeminiEnterpriseAdapter.SKIP_SHADOW_HOSTS.has(tag) &&
+          !tag.startsWith('md-')
         ) {
           visit(el.shadowRoot);
         }
@@ -371,8 +414,26 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   }
 
   public isGenerating(): boolean {
+    const now = performance.now();
+    if (now - this.lastGeneratingCheckAt < 100) {
+      return this.lastGeneratingResult;
+    }
+    this.lastGeneratingCheckAt = now;
+
+    const sbRoot = this.getSearchBar()?.shadowRoot;
+    if (sbRoot) {
+      const localStops = sbRoot.querySelectorAll<HTMLElement>(GeminiEnterpriseAdapter.STOP_SELECTOR);
+      for (let i = 0; i < localStops.length; i++) {
+        if (this.isElementVisible(localStops[i])) {
+          this.lastGeneratingResult = true;
+          return true;
+        }
+      }
+    }
+
     const stops = this.queryAllDeep<HTMLElement>(GeminiEnterpriseAdapter.STOP_SELECTOR);
-    return stops.some(btn => this.isElementVisible(btn));
+    this.lastGeneratingResult = stops.some(btn => this.isElementVisible(btn));
+    return this.lastGeneratingResult;
   }
 
   private findProseMirrorEditor(explicitTarget?: HTMLElement): HTMLElement | null {
@@ -384,23 +445,49 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       if (inner) return inner;
     }
 
+    if (this.cachedEditor && this.cachedEditor.isConnected && this.isElementVisible(this.cachedEditor)) {
+      return this.cachedEditor;
+    }
+
+    const sbRoot = this.getSearchBar()?.shadowRoot;
+    if (sbRoot) {
+      const pmHost = sbRoot.querySelector<HTMLElement>('ucs-prosemirror-editor');
+      const pm = (pmHost?.shadowRoot || sbRoot).querySelector<HTMLElement>(
+        GeminiEnterpriseAdapter.PROSEMIRROR_SELECTOR,
+      );
+      if (pm && this.isElementVisible(pm)) {
+        this.cachedEditor = pm;
+        return pm;
+      }
+    }
+
     const hosts = this.queryAllDeep<HTMLElement>(GeminiEnterpriseAdapter.COMPOSER_HOST_SELECTOR);
     for (const host of hosts) {
       const root = host.shadowRoot || host;
       const pm = root.querySelector<HTMLElement>(GeminiEnterpriseAdapter.PROSEMIRROR_SELECTOR);
       if (pm && this.isElementVisible(pm)) {
+        this.cachedEditor = pm;
         return pm;
       }
     }
 
     const candidates = this.queryAllDeep<HTMLElement>(GeminiEnterpriseAdapter.PROSEMIRROR_SELECTOR);
-    return candidates.find(el => this.isElementVisible(el)) ?? candidates.at(0) ?? null;
+    const found = candidates.find(el => this.isElementVisible(el)) ?? candidates.at(0) ?? null;
+    if (found) this.cachedEditor = found;
+    return found;
   }
 
   private isSearchBarMarkedEmpty(): boolean {
-    const searchBar = this.queryDeep<HTMLElement>('ucs-search-bar');
+    const searchBar = this.getSearchBar();
     const mainDiv = searchBar?.shadowRoot?.querySelector('div.main');
     return Boolean(mainDiv?.classList.contains('is-empty'));
+  }
+
+  private hasEditorContentFast(editor: HTMLElement): boolean {
+    if (this.isSearchBarMarkedEmpty()) return false;
+    const raw = (editor.textContent ?? '').replace(/\u200b/g, '').trim();
+    if (!raw || raw === 'Ask Gemini Enterprise' || raw === 'Ask a follow-up') return false;
+    return true;
   }
 
   private async flushMicrotasks(ticks = 12): Promise<void> {
@@ -431,11 +518,26 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
 
   private readEditorPlainText(editor: HTMLElement): string {
     if (this.isSearchBarMarkedEmpty()) return '';
-    const clone = editor.cloneNode(true) as HTMLElement;
-    clone
-      .querySelectorAll('.placeholder, .ProseMirror-widget, [aria-hidden="true"], [contenteditable="false"]')
-      .forEach(n => n.remove());
-    const text = (clone.innerText ?? clone.textContent ?? '').replace(/\u200b/g, '').trim();
+    // Zero-clone, zero-reflow extraction (avoids cloning/laying out thousands of <p> lines on large pastes)
+    const blocks: string[] = [];
+    const children = editor.children;
+    if (children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (
+          child.classList.contains('placeholder') ||
+          child.classList.contains('ProseMirror-widget') ||
+          child.getAttribute('aria-hidden') === 'true' ||
+          child.getAttribute('contenteditable') === 'false'
+        ) {
+          continue;
+        }
+        blocks.push(child.textContent ?? '');
+      }
+    } else {
+      blocks.push(editor.textContent ?? '');
+    }
+    const text = blocks.join('\n').replace(/\u200b/g, '').trim();
     if (text === 'Ask Gemini Enterprise' || text === 'Ask a follow-up') return '';
     return text;
   }
@@ -450,7 +552,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     const input = this.findProseMirrorEditor();
     if (!input) return null;
 
-    const searchBar = this.queryDeep<HTMLElement>('ucs-search-bar');
+    const searchBar = this.getSearchBar();
     const formElements = searchBar?.shadowRoot?.querySelector<HTMLElement>('div.form-elements');
     const container =
       formElements ||
@@ -740,14 +842,20 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
         editor.dispatchEvent(pasteEvt);
         await new Promise(r => setTimeout(r, 50));
 
-        const afterPaste = this.readEditorPlainText(editor);
-        const appendedAtBottom = existing.length === 0 || afterPaste.startsWith(existing);
-        if (afterPaste.length > existing.length && appendedAtBottom) {
-          this.context.eventBus.emit('adapter:text-inserted', { text: normalized, adapter: this.name });
-          return true;
-        }
-        if (existing.length > 0 && !appendedAtBottom) {
-          logger.warn('[GeminiEnterpriseAdapter] Mid-sentence paste splice detected; rewriting cleanly at bottom');
+        if (existing.length === 0) {
+          if (this.hasEditorContentFast(editor)) {
+            this.context.eventBus.emit('adapter:text-inserted', { text: normalized, adapter: this.name });
+            return true;
+          }
+        } else {
+          const afterPaste = this.readEditorPlainText(editor);
+          if (afterPaste.length > existing.length && afterPaste.startsWith(existing)) {
+            this.context.eventBus.emit('adapter:text-inserted', { text: normalized, adapter: this.name });
+            return true;
+          }
+          if (!afterPaste.startsWith(existing)) {
+            logger.warn('[GeminiEnterpriseAdapter] Mid-sentence paste splice detected; rewriting cleanly at bottom');
+          }
         }
       } catch (pasteErr) {
         logger.debug('[GeminiEnterpriseAdapter] Synthetic paste failed, using fallback:', pasteErr);
@@ -808,6 +916,25 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     let polls = 0;
     while (Date.now() < deadline || polls === 0) {
       polls++;
+      // O(1) fast path: check inside <ucs-search-bar>'s shadowRoot before scanning the conversation DOM
+      const sbRoot = this.getSearchBar()?.shadowRoot;
+      if (sbRoot) {
+        const localHosts = sbRoot.querySelectorAll<HTMLElement>(
+          'md-filled-tonal-icon-button.send-button.submit, md-filled-tonal-icon-button[data-aria-label="Submit"], md-icon-button[data-aria-label="Submit"]',
+        );
+        for (let i = 0; i < localHosts.length; i++) {
+          const host = localHosts[i];
+          if (host.classList.contains('microphone') || host.getAttribute('data-aria-label') === 'Use microphone') {
+            continue;
+          }
+          if (this.isElementVisible(host) && !(host as any).disabled) {
+            const inner = host.shadowRoot?.querySelector<HTMLButtonElement>('button');
+            if (inner && !inner.disabled) return inner;
+            return host;
+          }
+        }
+      }
+
       const innerButtons = this.queryAllDeep<HTMLButtonElement>('button[aria-label="Submit"]');
       for (const btn of innerButtons) {
         const insideCard = Boolean(btn.closest('.session-request-info-container'));
@@ -850,7 +977,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       }
 
       const editor = this.findProseMirrorEditor();
-      if (!editor || this.readEditorPlainText(editor).length === 0) {
+      if (!editor || !this.hasEditorContentFast(editor)) {
         logger.warn('[GeminiEnterpriseAdapter] Refusing to submit empty ProseMirror editor');
         return false;
       }

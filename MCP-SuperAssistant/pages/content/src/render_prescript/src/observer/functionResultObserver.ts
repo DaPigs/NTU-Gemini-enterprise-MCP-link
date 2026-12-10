@@ -198,6 +198,12 @@ const handleDomChanges = (): void => {
  * Start direct monitoring of content for function results
  */
 export const startFunctionResultMonitoring = (): void => {
+  // Gemini Enterprise renders user bubbles inside nested open ShadowRoots handled by GeminiEnterpriseHud;
+  // light-DOM document.body characterData observation only adds overhead during composer paste/flush.
+  if (typeof window !== 'undefined' && window.location.hostname.includes('vertexaisearch.cloud.google.com')) {
+    return;
+  }
+
   if (!CONFIG.function_result_selector || CONFIG.function_result_selector.length === 0) {
     if (CONFIG.debug) {
       logger.debug('Function result monitoring disabled: no selectors configured');
@@ -226,7 +232,13 @@ export const startFunctionResultMonitoring = (): void => {
       const mutation = mutations[i];
       const t = mutation.target;
       const targetEl = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
-      if (targetEl && (targetEl.tagName === 'STYLE' || targetEl.closest('.function-block'))) {
+      if (
+        targetEl &&
+        (targetEl.tagName === 'STYLE' ||
+          targetEl.closest(
+            '.function-block, .ProseMirror, [contenteditable="true"], #mcp-input-chips-host, #mcp-input-chips-overlay, #ge-tool-log-host, #mcp-sidebar-shadow-host, #ge-ios-widget',
+          ))
+      ) {
         continue;
       }
 
