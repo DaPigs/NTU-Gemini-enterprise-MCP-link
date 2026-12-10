@@ -32,6 +32,7 @@ class GatewayConfig:
     host: str = "127.0.0.1"
     port: int = 3006
     log_dir: Path = field(default_factory=lambda: Path(r"C:\temp\mcp_logs"))
+    scratch_dir: Path = field(default_factory=lambda: Path(r"C:\temp\mcp_logs\scratch"))
     max_output_bytes: int = 512 * 1024
     head_bytes: int = 128 * 1024
     tail_bytes: int = 384 * 1024
@@ -71,6 +72,14 @@ def load_gateway_config() -> GatewayConfig:
     )
     log_dir = Path(log_dir_str)
     log_dir.mkdir(parents=True, exist_ok=True)
+
+    scratch_dir_str = (
+        os.environ.get("MCP_SCRATCH_DIR")
+        or manifest.get("scratchDir")
+        or str(gateway_root.parent / ".mcp-runtime" / "scratch")
+    )
+    scratch_dir = Path(scratch_dir_str)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
 
     venv_python = _resolve_python_exe(manifest.get("venvPython") or "")
     node_exe = manifest.get("nodeExe") or shutil.which("node") or "node"
@@ -140,6 +149,7 @@ def load_gateway_config() -> GatewayConfig:
         host=host,
         port=port,
         log_dir=log_dir,
+        scratch_dir=scratch_dir,
         max_output_bytes=max_output_bytes,
         head_bytes=head_bytes,
         tail_bytes=tail_bytes,

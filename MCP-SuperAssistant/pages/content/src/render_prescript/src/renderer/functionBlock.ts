@@ -638,6 +638,26 @@ const findFunctionBlockById = (blockId: string, rootNode?: Node | null): HTMLDiv
 const isGeminiEnterprisePage = (): boolean =>
   typeof window !== 'undefined' && window.location.hostname.includes('vertexaisearch.cloud.google.com');
 
+/**
+ * Bug A guard: suppresses auto-execution on initial page load / refresh hydration and on
+ * historical conversation turns, even when all 3 auto toggles + autoDiscovery are enabled.
+ */
+const shouldSuppressHistoricalAutoExecute = (block: HTMLElement): boolean => {
+  if (typeof window === 'undefined') return false;
+  if ((window as any).__mcpInitialScanActive === true) {
+    return true;
+  }
+  if (isGeminiEnterprisePage()) {
+    const adapter = (window as any).mcpAdapter;
+    if (!adapter || typeof adapter.canAutoExecuteBlock !== 'function') {
+      // Adapter is still activating during page load — treat pre-existing DOM as historical
+      return true;
+    }
+    return !adapter.canAutoExecuteBlock(block);
+  }
+  return false;
+};
+
 const insertRenderedCardBeforeSource = (block: HTMLPreElement, blockDiv: HTMLDivElement): boolean => {
   const parentEl = block.parentElement;
   // On Gemini Enterprise, assistant code blocks place <pre><code>...</code></pre> as a light-DOM
@@ -1191,12 +1211,23 @@ const ParamElementUtils = {
 // Auto-execution utilities
 const AutoExecutionUtils = {
   setupOptimizedAutoExecution: (blockId: string, functionDetails: any): void => {
-  const setupAutoExecution = () => {
+    // Hold a deterministic scheduled-execution slot immediately so HUD/automation never fire
+    // a premature "done" alert during autoExecuteDelay (e.g. default 2000ms + 500ms > 2000ms debounce).
+    (window as any).__mcpAutoExecScheduled = ((window as any).__mcpAutoExecScheduled || 0) + 1;
+    let releasedScheduledSlot = false;
+    const releaseScheduledSlot = () => {
+      if (releasedScheduledSlot) return;
+      releasedScheduledSlot = true;
+      (window as any).__mcpAutoExecScheduled = Math.max(0, ((window as any).__mcpAutoExecScheduled || 1) - 1);
+    };
+
+    const setupAutoExecution = () => {
       const attempts = executionTracker.incrementAttempts(blockId);
 
       if (attempts > MAX_AUTO_EXECUTE_ATTEMPTS) {
         logger.debug(`Auto-execute: Giving up on block ${blockId} after ${attempts - 1} attempts`);
         executionTracker.cleanupBlock(blockId);
+        releaseScheduledSlot();
         return;
       }
 
@@ -1227,6 +1258,7 @@ const AutoExecutionUtils = {
             } else {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - not found in DOM`);
               executionTracker.cleanupBlock(blockId);
+              releaseScheduledSlot();
             }
             return;
           }
@@ -1239,6 +1271,7 @@ const AutoExecutionUtils = {
           if (finalCheckExecuted) {
             logger.debug(`Auto-execute: Function already executed, skipping.`);
             executionTracker.cleanupBlock(blockId);
+            releaseScheduledSlot();
             return;
           }
 
@@ -1246,7 +1279,9 @@ const AutoExecutionUtils = {
           if (executeButton) {
             logger.debug(`Auto-execute: Enqueuing function ${functionDetails.functionName}`);
             const blockToSettle = currentBlock;
+            // Increment __mcpExecPending BEFORE releasing __mcpAutoExecScheduled for a zero-gap handoff
             (window as any).__mcpExecPending = ((window as any).__mcpExecPending || 0) + 1;
+            releaseScheduledSlot();
             execChain = execChain
               .then(async () => {
                 try {
@@ -1268,6 +1303,7 @@ const AutoExecutionUtils = {
             } else {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - button not found`);
               executionTracker.cleanupBlock(blockId);
+              releaseScheduledSlot();
             }
           }
         },
@@ -1567,7 +1603,14 @@ const renderCard = (
       const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
-        if (isInUserMessage(block) || (autoExecuteEnabled !== true && !(isMeta && autoDiscovery))) {
+        if (isInUserMessage(block)) {
+          return;
+        }
+        if (shouldSuppressHistoricalAutoExecute(block)) {
+          executionTracker.markBlockExecuted(cardId);
+          return;
+        }
+        if (autoExecuteEnabled !== true && !(isMeta && autoDiscovery)) {
           return;
         }
         if (executionTracker.isBlockExecuted(cardId) === true) {
@@ -1622,6 +1665,7 @@ export const renderFunctionCall = (
   // true so we always hit the exact quiescent DOM path that works 100% cleanly on refresh, while
   // mutationObserver's 200ms post-Stop watcher triggers this render the instant streaming ends!
   if (functionInfo.hasFunctionCalls && !functionInfo.isComplete && isGeminiEnterprisePage()) {
+    (window as any).__mcpDeferredToolCallPending = true;
     (window as any).__mcpSchedulePendingCompletionWatch?.();
     return false;
   }
@@ -2011,7 +2055,15 @@ export const renderFunctionCall = (
       const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
-        if (isInUserMessage(block) || (autoExecuteEnabled !== true && !(isMeta && autoDiscovery))) {
+        if (isInUserMessage(block)) {
+          return true;
+        }
+        if (shouldSuppressHistoricalAutoExecute(block)) {
+          executionTracker.markBlockExecuted(blockId);
+          logger.debug(`Auto-execution suppressed for historical/page-load block ${blockId} (${functionName})`);
+          return true;
+        }
+        if (autoExecuteEnabled !== true && !(isMeta && autoDiscovery)) {
           logger.debug(`Auto-execution disabled by user settings for block ${blockId} (${functionName})`);
           return true;
         }

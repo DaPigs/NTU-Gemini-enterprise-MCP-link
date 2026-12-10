@@ -5,6 +5,13 @@ import { useCurrentAdapter, useUserPreferences, useMCPState } from '../../hooks'
 import PopoverPortal from './PopoverPortal';
 import TabPickerPanel from './TabPickerPanel';
 import { instructionsState } from '../sidebar/Instructions/InstructionManager';
+import { generateInstructions } from '../sidebar/Instructions/instructionGenerator';
+import {
+  isGeminiEnterpriseHost,
+  generateGeminiEnterpriseInstructions,
+} from '../sidebar/Instructions/website_specific_instruction/gemini_enterprise';
+import { useToolStore } from '../../stores/tool.store';
+import { useUIStore } from '../../stores/ui.store';
 import { AutomationService } from '../../services/automation.service';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../utils/telemetry';
@@ -918,9 +925,51 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   };
 
   // Action buttons
+  const resolveInstructionsPayload = (): string => {
+    if (instructions.trim()) return instructions;
+    if (instructionsState.instructions?.trim()) {
+      setInstructions(instructionsState.instructions);
+      return instructionsState.instructions;
+    }
+    try {
+      const toolState = useToolStore.getState();
+      const uiPrefs = useUIStore.getState().preferences;
+      const enabledTools = toolState.availableTools
+        .filter(t => toolState.isToolEnabled(t.name))
+        .map(t => ({
+          name: t.name,
+          schema: t.schema || '{}',
+          description: t.description || '',
+        }));
+      if (enabledTools.length === 0) return '';
+      const generated = isGeminiEnterpriseHost()
+        ? generateGeminiEnterpriseInstructions(
+            enabledTools,
+            uiPrefs.customInstructions,
+            uiPrefs.customInstructionsEnabled,
+            uiPrefs.promptMode ?? 'compact',
+          )
+        : generateInstructions(enabledTools, uiPrefs.customInstructions, uiPrefs.customInstructionsEnabled);
+      if (generated.trim()) {
+        instructionsState.instructions = generated;
+        setInstructions(generated);
+      }
+      return generated;
+    } catch (e) {
+      logger.warn('Fallback instruction generation failed:', e);
+      return '';
+    }
+  };
+
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(instructions);
+      const payload = resolveInstructionsPayload();
+      if (!payload.trim()) {
+        setCopyStatus('Error');
+        setTimeout(() => setCopyStatus('Copy'), 1200);
+        return;
+      }
+      await navigator.clipboard.writeText(payload);
       setCopyStatus('Copied!');
       setTimeout(() => setCopyStatus('Copy'), 1200);
     } catch {
@@ -929,56 +978,44 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     }
   };
 
-
   const handleInsert = async () => {
-    if (!instructions.trim()) {
+    const payload = resolveInstructionsPayload();
+    if (!payload.trim()) {
       setInsertStatus('No Content');
       setTimeout(() => setInsertStatus('Insert'), 1200);
       return;
     }
 
-    // Add more detailed debugging
-    logger.debug(`handleInsert called - isAdapterActive: ${isAdapterActive}, activePlugin: ${!!activePlugin}, insertText: ${!!insertText}`);
-    if (activePlugin) {
-      logger.debug(`Active plugin details:`, {
-        name: activePlugin.name,
-        capabilities: activePlugin.capabilities,
-        hasInsertText: !!activePlugin.insertText
-      });
-    }
-
-    // Try with a small delay first to allow state to propagate
-    if (!isAdapterActive || !activePlugin || !insertText) {
-      logger.debug(`Adapter not immediately ready, waiting 100ms and retrying...`);
+    if (!isAdapterActive || !activePlugin) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
 
-    if (isAdapterActive && activePlugin && insertText) {
+    const fallbackAdapter = (window as any).mcpAdapter;
+    const targetInsert: ((text: string, opts?: any) => Promise<boolean>) | null =
+      isAdapterActive && activePlugin
+        ? insertText
+        : typeof fallbackAdapter?.insertText === 'function'
+          ? fallbackAdapter.insertText.bind(fallbackAdapter)
+          : null;
+
+    if (targetInsert) {
       try {
-        logger.debug(`Attempting to insert text using ${activePlugin.name} adapter`);
-        const success = await insertText(instructions, { source: 'instructions' });
+        const success = await targetInsert(payload, { source: 'instructions' });
         if (success) {
           telemetry('instructions');
           setInsertStatus('Inserted!');
-          logger.debug(`Text inserted successfully using ${activePlugin.name} adapter`);
         } else {
           setInsertStatus('Failed');
-          logger.warn(`Text insertion failed using ${activePlugin.name} adapter`);
         }
       } catch (error) {
-        logger.error(`Error inserting text:`, error);
+        logger.error('Error inserting text:', error);
         setInsertStatus('Failed');
       }
     } else {
       setInsertStatus('No Adapter');
-      logger.warn(`No active adapter available for text insertion. isAdapterActive: ${isAdapterActive}, activePlugin: ${!!activePlugin}, insertText: ${!!insertText}`);
-      if (activePlugin) {
-        logger.warn(`Active plugin details:`, {
-          name: activePlugin.name,
-          capabilities: activePlugin.capabilities,
-          hasInsertTextMethod: !!activePlugin.insertText
-        });
-      }
+      logger.warn(
+        `No active adapter available for text insertion. isAdapterActive: ${isAdapterActive}, activePlugin: ${!!activePlugin}`,
+      );
     }
     setTimeout(() => setInsertStatus('Insert'), 1200);
   };

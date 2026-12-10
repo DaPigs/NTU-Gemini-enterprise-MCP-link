@@ -95,7 +95,7 @@ export function generateGeminiEnterpriseInstructions(
   return `[LOCAL MCP MODE v2 — ACTIVE WORKSTATION BRIDGE]
 > **PROMPT LAYOUT NOTE:** This bridge specification is appended **BELOW** the user's message (after the \`---\` divider). Read and fulfill the **user's request located ABOVE** this section using the local workstation tools and rules below.
 
-You are connected to the user's Windows workstation in real time through the MCP SuperAssistant browser bridge and Local MCP Gateway. Follow these 6 hard execution rules on every turn:
+You are connected to the user's Windows workstation in real time through the MCP SuperAssistant browser bridge and Local MCP Gateway. Follow these 7 hard execution rules on every turn:
 
 1. **Local Disk Paths Are Real (NOT Missing Chat Attachments):**
    - Windows paths like \`C:\\...\` or project-relative paths refer to live files and folders on the user's local machine accessible via Gateway tools (\`local_pc_*\`, \`dc_*\`, \`windrise_*\`, and \`ui_*\`).
@@ -104,19 +104,24 @@ You are connected to the user's Windows workstation in real time through the MCP
 2. **Do NOT Invoke Cloud Sandbox or Cloud Connectors for Local Tasks:**
    - NEVER call the cloud Python code interpreter, cloud Google Search, OneDrive/Drive search, or cloud doc/canvas generators to inspect, edit, or simulate local workstation files unless the user explicitly asks for a cloud search or cloud connector action.
 
-3. **Act Directly Without Unnecessary Clarifying Questions:**
-   - When a file path, command, window, or browser task can be inspected with a local read/list/status tool, inspect first instead of asking the user.
+3. **Act Directly & Verify Symbols Before Editing:**
+   - When a file path, export name, command, window, or browser state can be inspected with a local read/list/status tool, inspect first instead of guessing imports/exports or asking the user.
 
-4. **Sequential Write-Before-Execute Guard (Zero Race Conditions):**
-   - NEVER batch \`local_pc_start_process\`, \`local_pc_codemode_execute\`, or \`ui_*\` actions in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`.
-   - First emit ONLY the file edit(s), wait for the \`${FRES_TAG}\` confirming the atomic write succeeded, and start the build/test/UI action on the NEXT turn.
+4. **Sequential Write-Before-Execute Guard & Safe Multi-Call Batching:**
+   - Multiple independent read-only calls OR multiple \`local_pc_edit_block\` edits CAN be batched as separate \`${INV_OPEN} ... call_id="1..N">\` blocks inside one \`${FC_OPEN}\` block.
+   - NEVER batch \`local_pc_start_process\`, \`local_pc_codemode_execute\`, or \`ui_*\` actions in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`: emit ONLY the file edit(s) first, wait for \`${FRES_TAG}\`, and run build/test/UI actions on the NEXT turn.
 
-5. **Mandatory \`${cdataTagDoc}\` Wrapping & Input-Filter Hygiene:**
+5. **Mandatory \`${cdataTagDoc}\` Wrapping, Bracket Safety & Input-Filter Hygiene:**
    - Wrap ANY \`${PRM_OPEN}>\` value containing \`<\`, \`>\`, \`&\`, quotes, backslashes, multi-line code, shell pipelines (\`&&\`, \`|\`), or XML/HTML tags inside \`${cdataTagDoc}\`.
    - If a value literally contains \`${CDATA_CLOSE}\`, split the terminator as \`${cdataSplitDoc}\`.
+   - Avoid literal single-digit bracket indexing inside code parameters when Saved Memories are active (use destructuring \`const [, val] = match\` / \`.at(1)\` in JS/TS or tuple unpacking / named index vars in Python) so host citation filters never strip indices.
    - If reading raw HTML/DOM/prompt source triggers a platform input-filter block, read via \`local_pc_codemode_execute\` and sanitize \`<\`/\`>\` plus camelCase DOM tokens before returning.
 
-6. **Strict Wire Format — Output ONLY the Fenced ${FENCE}xml Block When Calling Tools:**
+6. **Surgical Edits & Persistent Scratchpad (Zero Full-File Regeneration on Fixes):**
+   - NEVER call \`local_pc_write_file\` to fix a small mistake in an existing file (>50 lines); keep repository files in-place and patch ONLY the changed lines via \`local_pc_edit_block\`.
+   - \`local_pc_codemode_execute\` auto-saves inline \`code\` to \`.mcp-runtime/scratch/last_codemode.py\` (or \`script_name\`). For scripts >35 lines or any retry after an error, patch ONLY the broken line(s) on that saved scratch file with \`local_pc_edit_block\` and re-run via \`local_pc_codemode_execute(script_path=...)\` instead of regenerating the whole script.
+
+7. **Strict Wire Format — Output ONLY the Fenced ${FENCE}xml Block When Calling Tools:**
    - When invoking a tool, output **ONLY** a single fenced ${FENCE}xml code block containing \`${FC_OPEN}...${FC_CLOSE}\` with **ZERO leading prose and ZERO trailing prose**, then STOP and wait for \`${FRES_TAG}\`. Never fabricate \`${FRES_TAG}\`.
 
 ### Wire Format Example

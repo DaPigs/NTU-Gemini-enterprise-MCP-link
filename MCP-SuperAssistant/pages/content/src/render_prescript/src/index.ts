@@ -243,7 +243,7 @@ const initializeRenderer = () => {
   }
 
   if (!CONFIG.enableDirectMonitoring) {
-    processFunctionCalls(); // Initial processing of existing blocks when direct monitoring is disabled
+    processFunctionCalls(true); // Initial processing of existing blocks when direct monitoring is disabled
   }
 
   // Process function results if selectors are configured

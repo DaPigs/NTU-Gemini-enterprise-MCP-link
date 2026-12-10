@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -242,17 +244,26 @@ class NativeToolRegistry:
                 "name": "local_pc_codemode_execute",
                 "description": (
                     "Execute a multi-step Python 3 script locally inside the Gateway runtime and return only "
-                    "the final stdout/result. Pre-populated helpers inside your script: "
-                    "`call_tool(name, **kwargs)` (synchronously calls any Gateway or downstream MCP tool!), "
-                    "`run_cmd(cmd, cwd=None, timeout=20)`, `Path`, `json`, `openpyxl`, and `docx`. "
-                    "Assign `result = ...` or `print(...)` to return concise output."
+                    "the final stdout/result. Auto-saves inline `code` into `.mcp-runtime/scratch/` (default "
+                    "`last_codemode.py`, or custom `script_name`) so if an error occurs you can patch ONLY the "
+                    "broken lines with `local_pc_edit_block` and re-run via `script_path` without regenerating "
+                    "the script. Pre-populated helpers: `call_tool(name, **kwargs)`, `run_cmd(cmd, cwd=None, timeout=20)`, "
+                    "`Path`, `SCRATCH_DIR`, `subprocess`, `json`, `openpyxl`, and `docx`. Assign `result = ...` or `print(...)`."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "code": {
                             "type": "string",
-                            "description": "Python script to execute locally (wrap in <![CDATA[...]]> in XML mode).",
+                            "description": "Inline Python script to save to scratch and execute (optional when script_path is set).",
+                        },
+                        "script_name": {
+                            "type": "string",
+                            "description": "Filename inside `.mcp-runtime/scratch/` to save inline `code` under (default 'last_codemode.py').",
+                        },
+                        "script_path": {
+                            "type": "string",
+                            "description": "Existing `.py` path (or filename inside `.mcp-runtime/scratch/`) to execute directly without resending `code`.",
                         },
                         "cwd": {"type": "string", "description": "Optional working directory for script execution."},
                         "timeout_seconds": {
@@ -260,7 +271,7 @@ class NativeToolRegistry:
                             "description": "Execution timeout in seconds (default 24, max 25).",
                         },
                     },
-                    "required": ["code"],
+                    "required": [],
                 },
             },
         ]
@@ -387,7 +398,8 @@ class NativeToolRegistry:
 
         count = text.count(old_s)
         if count == 0:
-            return self._err(f"old_string not found in {p}.")
+            hint = self._find_closest_block_hint(text, old_s)
+            return self._err(f"old_string not found in {p}.{hint}")
         if count != expected:
             return self._err(
                 f"Expected {expected} occurrence(s) of old_string in {p}, but found {count}. "
@@ -593,7 +605,11 @@ class NativeToolRegistry:
         wait_s = min(self.config.max_tool_wait_s, max(0.2, float(args.get("wait_seconds", 20.0))))
 
         if os.name == "nt":
-            cmd_list = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+            ps_utf8_prefix = (
+                "[Console]::InputEncoding = [Console]::OutputEncoding = "
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            )
+            cmd_list = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_utf8_prefix + command]
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         else:
             cmd_list = ["/bin/sh", "-c", command]
@@ -602,6 +618,7 @@ class NativeToolRegistry:
         popen = subprocess.Popen(
             cmd_list,
             cwd=cwd,
+            env=self._build_exec_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -701,10 +718,159 @@ class NativeToolRegistry:
                 )
         return self._ok(json.dumps(items, ensure_ascii=False, indent=2))
 
+    @staticmethod
+    def _build_exec_env() -> Dict[str, str]:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        if os.name == "nt":
+            extra_bins = [r"C:\Program Files\Git\bin", r"C:\Program Files\Git\usr\bin"]
+            cur_path = env.get("PATH", "")
+            cur_lower = cur_path.lower()
+            prepend = [b for b in extra_bins if Path(b).is_dir() and b.lower() not in cur_lower]
+            if prepend:
+                env["PATH"] = ";".join(prepend) + ";" + cur_path
+        return env
+
+    @staticmethod
+    def _find_closest_block_hint(file_text: str, old_s: str) -> str:
+        file_lines = file_text.splitlines()
+        needle_lines = old_s.splitlines()
+        if not file_lines or not needle_lines:
+            return ""
+        win_len = max(1, len(needle_lines))
+        stripped_needles = [ln.strip() for ln in needle_lines if ln.strip()]
+        anchor = stripped_needles[0] if stripped_needles else needle_lines[0].strip()
+
+        candidate_starts: set[int] = set()
+        if anchor:
+            probe = anchor[: min(28, len(anchor))].lower()
+            for idx, fl in enumerate(file_lines):
+                if probe in fl.lower():
+                    candidate_starts.add(max(0, idx - 2))
+                    candidate_starts.add(idx)
+
+        if len(file_lines) <= 2500:
+            step = 1 if len(file_lines) <= 600 else 2
+            for idx in range(0, max(1, len(file_lines) - win_len + 1), step):
+                candidate_starts.add(idx)
+        elif not candidate_starts:
+            for idx in range(0, len(file_lines), 10):
+                candidate_starts.add(idx)
+
+        best_ratio = 0.0
+        best_start = 0
+        best_end = min(len(file_lines), win_len)
+        for start in sorted(candidate_starts):
+            end = min(len(file_lines), start + win_len)
+            candidate_str = "\n".join(file_lines[start:end])
+            ratio = difflib.SequenceMatcher(None, old_s, candidate_str).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_start = start
+                best_end = end
+
+        if best_ratio < 0.35:
+            return ""
+
+        ctx_start = max(0, best_start - 2)
+        ctx_end = min(len(file_lines), best_end + 2)
+        snippet = "\n".join(
+            f"  {ln_idx + 1:5d} | {file_lines[ln_idx]}" for ln_idx in range(ctx_start, ctx_end)
+        )
+        return (
+            f"\nClosest match in file (lines {best_start + 1}-{best_end}, similarity={best_ratio:.0%}):\n"
+            f"{snippet}\n"
+            f"[Tip: copy the exact lines above (without line-number prefixes) into old_string]"
+        )
+
+    @staticmethod
+    def _format_codemode_exception(
+        exc: BaseException,
+        source_code: str,
+        script_file: Path,
+        printed_before_err: str,
+    ) -> str:
+        err_line: Optional[int] = None
+        if isinstance(exc, SyntaxError) and exc.lineno:
+            err_line = int(exc.lineno)
+        elif exc.__traceback__ is not None:
+            script_str = str(script_file)
+            for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+                if frame.filename == script_str and frame.lineno:
+                    err_line = int(frame.lineno)
+                    break
+
+        tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
+        parts: List[str] = []
+        if printed_before_err.strip():
+            parts.append(f"[Output before error]\n{printed_before_err.rstrip()}")
+        parts.append(tb_text)
+
+        src_lines = source_code.splitlines()
+        if err_line is not None and src_lines:
+            c_start = max(0, err_line - 5)
+            c_end = min(len(src_lines), err_line + 4)
+            ctx_rows = []
+            for idx in range(c_start, c_end):
+                marker = ">>" if (idx + 1) == err_line else "  "
+                ctx_rows.append(f"{marker} {idx + 1:4d} | {src_lines[idx]}")
+            parts.append(f"[Script context around line {err_line} in {script_file}]\n" + "\n".join(ctx_rows))
+
+        parts.append(
+            f"[Saved scratch script: {script_file} — patch ONLY the broken line(s) with "
+            f"local_pc_edit_block(path=r'{script_file}', ...) then re-run with "
+            f"local_pc_codemode_execute(script_path=r'{script_file}')]"
+        )
+        return "\n\n".join(parts)
+
     async def _codemode_execute(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        code = str(args["code"])
+        raw_code = args.get("code")
+        raw_script_path = str(args.get("script_path") or "").strip()
+        raw_script_name = str(args.get("script_name") or "").strip()
+
+        scratch_dir = self.config.scratch_dir
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        if raw_code is not None and str(raw_code).strip():
+            code = str(raw_code)
+            if raw_script_path:
+                cand = Path(raw_script_path).expanduser()
+                script_file = cand.resolve() if cand.is_absolute() else (scratch_dir / cand).resolve()
+            else:
+                safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_script_name or "last_codemode.py")
+                if not safe_name.endswith(".py"):
+                    safe_name += ".py"
+                script_file = (scratch_dir / safe_name).resolve()
+            script_file.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".mcp_cm_", dir=str(script_file.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(code)
+                os.replace(tmp_name, script_file)
+            finally:
+                if os.path.exists(tmp_name):
+                    try:
+                        os.remove(tmp_name)
+                    except OSError:
+                        pass
+        elif raw_script_path:
+            cand = Path(raw_script_path).expanduser()
+            if not cand.is_absolute() and (scratch_dir / cand).is_file():
+                script_file = (scratch_dir / cand).resolve()
+            else:
+                script_file = cand.resolve()
+            if not script_file.is_file():
+                return self._err(f"script_path not found: {script_file}")
+            code = script_file.read_text(encoding="utf-8", errors="replace")
+        else:
+            return self._err(
+                "local_pc_codemode_execute requires either non-empty 'code' or an existing 'script_path'."
+            )
+
         cwd = str(Path(args["cwd"]).expanduser().resolve()) if args.get("cwd") else os.getcwd()
         timeout_s = min(self.config.max_tool_wait_s, max(1.0, float(args.get("timeout_seconds", 24.0))))
+        exec_env = self._build_exec_env()
 
         loop = asyncio.get_running_loop()
 
@@ -727,33 +893,42 @@ class NativeToolRegistry:
                 return joined
 
         def sync_run_cmd(cmd: str, cmd_cwd: Optional[str] = None, timeout: float = 20.0) -> Dict[str, Any]:
+            ps_utf8_prefix = (
+                "[Console]::InputEncoding = [Console]::OutputEncoding = "
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            )
             shell_cmd = (
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd]
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_utf8_prefix + cmd]
                 if os.name == "nt"
                 else ["/bin/sh", "-c", cmd]
             )
             cp_res = subprocess.run(
                 shell_cmd,
                 cwd=cmd_cwd or cwd,
+                env=exec_env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=min(timeout, 24.0),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
             )
             return {
                 "returncode": cp_res.returncode,
-                "stdout": cp_res.stdout,
-                "stderr": cp_res.stderr,
+                "stdout": cp_res.stdout or "",
+                "stderr": cp_res.stderr or "",
             }
 
-        def run_user_script() -> str:
+        def run_user_script() -> Dict[str, Any]:
             import io
             from contextlib import redirect_stderr, redirect_stdout
 
             buf = io.StringIO()
             ns: Dict[str, Any] = {
                 "__name__": "__codemode__",
+                "__file__": str(script_file),
+                "SCRATCH_DIR": scratch_dir,
                 "Path": Path,
+                "subprocess": subprocess,
                 "json": json,
                 "os": os,
                 "time": time,
@@ -777,7 +952,10 @@ class NativeToolRegistry:
             try:
                 os.chdir(cwd)
                 with redirect_stdout(buf), redirect_stderr(buf):
-                    exec(compile(code, "<codemode_execute>", "exec"), ns, ns)
+                    exec(compile(code, str(script_file), "exec"), ns, ns)
+            except BaseException as script_exc:
+                diag = self._format_codemode_exception(script_exc, code, script_file, buf.getvalue())
+                return {"ok": False, "text": diag}
             finally:
                 try:
                     os.chdir(prev_cwd)
@@ -792,14 +970,15 @@ class NativeToolRegistry:
                     if isinstance(res_val, str)
                     else json.dumps(res_val, ensure_ascii=False, indent=2, default=str)
                 )
-                return f"{printed}\n{res_str}".strip() if printed else res_str
-            return printed if printed else "[codemode_execute completed with no output]"
+                body = f"{printed}\n{res_str}".strip() if printed else res_str
+                return {"ok": True, "text": body}
+            return {"ok": True, "text": printed if printed else f"[codemode_execute completed (saved: {script_file})]"}
 
         try:
-            output = await asyncio.wait_for(asyncio.to_thread(run_user_script), timeout=timeout_s)
-            return self._ok(output)
+            outcome = await asyncio.wait_for(asyncio.to_thread(run_user_script), timeout=timeout_s)
+            return self._ok(outcome["text"]) if outcome["ok"] else self._err(outcome["text"])
         except asyncio.TimeoutError:
             return self._err(
-                f"local_pc_codemode_execute exceeded {timeout_s:.1f}s timeout. "
+                f"local_pc_codemode_execute exceeded {timeout_s:.1f}s timeout (saved at {script_file}). "
                 f"For longer background jobs, spawn via local_pc_start_process."
             )

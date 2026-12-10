@@ -211,6 +211,7 @@ export class AutomationService {
     const trackInsertGate = !detail.skipAutoInsertCheck;
     if (trackInsertGate) {
       this.pendingInserts++;
+      (window as any).__mcpPendingAutoInsert = true;
     }
 
     try {
@@ -253,6 +254,7 @@ export class AutomationService {
     } finally {
       if (trackInsertGate) {
         this.pendingInserts = Math.max(0, this.pendingInserts - 1);
+        (window as any).__mcpPendingAutoInsert = this.pendingInserts > 0;
       }
     }
   }

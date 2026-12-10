@@ -259,6 +259,10 @@ class InputChipManager {
     }
     const inferredSource: ChipSource =
       options?.source ?? (text.toLowerCase().includes('[local mcp mode') ? 'instructions' : 'unknown');
+    if (inferredSource === 'instructions') {
+      // Replace any already-queued instructions chip instead of stacking duplicates on repeated Insert clicks
+      this.chips = this.chips.filter(c => c.source !== 'instructions');
+    }
     this.chips.push({
       id: crypto.randomUUID(),
       label: options?.label ?? labelFor(inferredSource, text),
@@ -300,7 +304,17 @@ class InputChipManager {
       // Mark instructions as delivered for the session only after a successful insert, so the
       // browser primer stops appearing once the model has the real instructions.
       if (flushed.some(c => c.source === 'instructions')) instructionsFlushedThisSession = true;
-      await new Promise(r => setTimeout(r, 300));
+      if (document.hidden) {
+        for (let i = 0; i < 16; i++) {
+          await new Promise<void>(resolve => {
+            const mc = new MessageChannel();
+            mc.port1.onmessage = () => resolve();
+            mc.port2.postMessage(null);
+          });
+        }
+      } else {
+        await new Promise(r => setTimeout(r, 200));
+      }
     } finally {
       this.flushing = false;
     }

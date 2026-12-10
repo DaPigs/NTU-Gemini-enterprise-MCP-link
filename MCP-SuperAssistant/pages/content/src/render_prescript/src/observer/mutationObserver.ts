@@ -245,8 +245,8 @@ if (typeof window !== 'undefined') {
 /**
  * Process all function calls in the document
  */
-export const processFunctionCalls = (): number => {
-  const processedCount = checkForUnprocessedFunctionCalls();
+export const processFunctionCalls = (isInitialScan = false): number => {
+  const processedCount = checkForUnprocessedFunctionCalls(isInitialScan);
   return processedCount;
 };
 
@@ -255,9 +255,17 @@ export const processFunctionCalls = (): number => {
  * Lightweight 200ms post-Stop completion watcher for Gemini Enterprise.
  * Only active while the host is actively generating or an incomplete tool-call block was deferred.
  */
+// Tracks incomplete tool-like <pre> blocks once Stop is gone so truncated/aborted history blocks
+// never re-trigger deferredCall or hold __mcpDeferredToolCallPending in an infinite loop.
+const postStopIncompleteChecks = new WeakMap<Element, { text: string; count: number }>();
+const abandonedToolText = new WeakMap<Element, string>();
+
 const ensurePendingCompletionWatcher = (): void => {
   if (!isShadowDomSite()) return;
-  quietTicksAfterStop = 0;
+  const currentlyGenerating = !!(window as any).mcpAdapter?.isGenerating?.();
+  if (currentlyGenerating || pendingCompletionWatchTimer === null) {
+    quietTicksAfterStop = 0;
+  }
   if (pendingCompletionWatchTimer !== null) return;
 
   pendingCompletionWatchTimer = setInterval(() => {
@@ -267,9 +275,14 @@ const ensurePendingCompletionWatcher = (): void => {
         checkForUnprocessedFunctionCalls();
       }
 
-      if (generating || lastPassHadDeferredCall) {
+      if (generating) {
         quietTicksAfterStop = 0;
+      } else if (lastPassHadDeferredCall && quietTicksAfterStop < 3) {
+        // Hold __mcpDeferredToolCallPending briefly (<=600ms) after Stop disappears while the
+        // completed <pre> finishes rendering; if still incomplete after 3 ticks, release it.
+        quietTicksAfterStop++;
       } else {
+        (window as any).__mcpDeferredToolCallPending = false;
         quietTicksAfterStop++;
         // Keep watching for ~2s (10 * 200ms) after Stop disappears, then go idle until next turn
         if (quietTicksAfterStop >= 10 && pendingCompletionWatchTimer !== null) {
@@ -299,6 +312,10 @@ const processSingleTargetElement = (
   }
 
   const text = element.textContent ?? '';
+  if (abandonedToolText.get(element) === text) {
+    return { rendered: false, deferredCall: false };
+  }
+
   const looksLikeToolCall = hasCallPattern(text);
   if (!looksLikeToolCall && nonToolText.get(element) === text) {
     return { rendered: false, deferredCall: false };
@@ -309,6 +326,8 @@ const processSingleTargetElement = (
 
   const result = renderFunctionCall(element as HTMLPreElement, { current: false }, isSiteGenerating);
   if (result) {
+    postStopIncompleteChecks.delete(element);
+    abandonedToolText.delete(element);
     const actualBlockId = element.getAttribute('data-block-id') || blockId;
     const renderedCard = renderedFunctionBlocks.get(actualBlockId);
     const allComplete =
@@ -322,6 +341,23 @@ const processSingleTargetElement = (
 
   if (!processedElements.has(element)) {
     if (looksLikeToolCall && isShadowDomSite()) {
+      if ((window as any).__mcpInitialScanActive === true && !isSiteGenerating) {
+        // Pre-existing incomplete/aborted <pre> on page load will never finish streaming
+        abandonedToolText.set(element, text);
+        return { rendered: false, deferredCall: false };
+      }
+      if (!isSiteGenerating) {
+        const prev = postStopIncompleteChecks.get(element);
+        const nextCount = prev && prev.text === text ? prev.count + 1 : 1;
+        postStopIncompleteChecks.set(element, { text, count: nextCount });
+        if (nextCount >= 3) {
+          abandonedToolText.set(element, text);
+          postStopIncompleteChecks.delete(element);
+          return { rendered: false, deferredCall: false };
+        }
+      } else {
+        postStopIncompleteChecks.delete(element);
+      }
       return { rendered: false, deferredCall: true };
     }
     nonToolText.set(element, text);
@@ -335,6 +371,7 @@ const continueChunkedProcessing = async (
   initialGenerating: boolean,
   initialDeferred: boolean,
   epoch: number,
+  isInitialScan = false,
 ): Promise<void> => {
   let sawDeferred = initialDeferred;
   try {
@@ -347,7 +384,13 @@ const continueChunkedProcessing = async (
 
     for (let i = startIndex; i < unprocessed.length; i++) {
       if (epoch !== monitoringEpoch) return;
-      const { deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating);
+      if (isInitialScan) (window as any).__mcpInitialScanActive = true;
+      let deferredCall = false;
+      try {
+        ({ deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating));
+      } finally {
+        if (isInitialScan) (window as any).__mcpInitialScanActive = false;
+      }
       if (deferredCall) sawDeferred = true;
 
       if (i < unprocessed.length - 1 && performance.now() >= deadline) {
@@ -360,7 +403,9 @@ const continueChunkedProcessing = async (
     logger.error('Error in chunked function-call processing:', err);
   } finally {
     if (epoch === monitoringEpoch) {
+      const stillGenerating = isShadowDomSite() ? Boolean((window as any).mcpAdapter?.isGenerating?.()) : false;
       lastPassHadDeferredCall = sawDeferred;
+      (window as any).__mcpDeferredToolCallPending = sawDeferred && (stillGenerating || quietTicksAfterStop < 3);
       if (sawDeferred) {
         ensurePendingCompletionWatcher();
       }
@@ -395,7 +440,7 @@ const scheduleMicrotaskScan = (): void => {
 /**
  * Check for unprocessed function calls in the document
  */
-export const checkForUnprocessedFunctionCalls = (): number => {
+export const checkForUnprocessedFunctionCalls = (isInitialScan = false): number => {
   if (isChunking) {
     rescanAfterChunk = true;
     return 0;
@@ -440,6 +485,7 @@ export const checkForUnprocessedFunctionCalls = (): number => {
 
   if (unprocessed.length === 0) {
     lastPassHadDeferredCall = false;
+    (window as any).__mcpDeferredToolCallPending = false;
     return 0;
   }
 
@@ -449,19 +495,34 @@ export const checkForUnprocessedFunctionCalls = (): number => {
   const deadline = performance.now() + CHUNK_BUDGET_MS;
 
   for (let i = 0; i < unprocessed.length; i++) {
-    const { rendered, deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating);
+    if (isInitialScan) (window as any).__mcpInitialScanActive = true;
+    let rendered = false;
+    let deferredCall = false;
+    try {
+      ({ rendered, deferredCall } = processSingleTargetElement(unprocessed[i], isSiteGenerating));
+    } finally {
+      if (isInitialScan) (window as any).__mcpInitialScanActive = false;
+    }
     if (rendered) processedCount++;
     if (deferredCall) sawDeferredCall = true;
 
     // If hydrating a huge historical chat exceeds the frame budget, yield and continue in chunks
     if (i < unprocessed.length - 1 && performance.now() >= deadline) {
       isChunking = true;
-      void continueChunkedProcessing(unprocessed, i + 1, isSiteGenerating, sawDeferredCall, monitoringEpoch);
+      void continueChunkedProcessing(
+        unprocessed,
+        i + 1,
+        isSiteGenerating,
+        sawDeferredCall,
+        monitoringEpoch,
+        isInitialScan,
+      );
       return processedCount;
     }
   }
 
   lastPassHadDeferredCall = sawDeferredCall;
+  (window as any).__mcpDeferredToolCallPending = sawDeferredCall && (isSiteGenerating || quietTicksAfterStop < 3);
   if (sawDeferredCall) {
     ensurePendingCompletionWatcher();
   }
@@ -663,8 +724,8 @@ export const startDirectMonitoring = (): void => {
     rootDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
-  // Process existing function calls once after ShadowRoot observers are registered
-  processFunctionCalls();
+  // Process existing function calls once after ShadowRoot observers are registered (marked as initial scan)
+  processFunctionCalls(true);
 
   if (isShadowDomSite() && (window as any).mcpAdapter?.isGenerating?.()) {
     ensurePendingCompletionWatcher();

@@ -34,21 +34,25 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   ];
 
   private static readonly STOP_SELECTOR = 'button[aria-label="Stop"], [data-aria-label="Stop"]';
-  private static readonly SUBMIT_SELECTOR = '[data-aria-label="Submit"], button[aria-label="Submit"]';
+  private static readonly SUBMIT_SELECTOR =
+    'md-filled-tonal-icon-button.send-button.submit, md-filled-tonal-icon-button[data-aria-label="Submit"], md-icon-button[data-aria-label="Submit"], [data-aria-label="Submit"], button[aria-label="Submit"]';
   private static readonly COMPOSER_HOST_SELECTOR = '#agent-search-prosemirror-editor, ucs-prosemirror-editor';
   private static readonly PROSEMIRROR_SELECTOR =
     '.ProseMirror[contenteditable="true"], div[contenteditable="true"][role="textbox"]';
 
   private lastUrl = '';
+  private lastChatKey = '';
   private urlCheckInterval: ReturnType<typeof setInterval> | null = null;
   private injectionInterval: ReturnType<typeof setInterval> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private hud: GeminiEnterpriseHud | null = null;
 
-  // Turn-1 New-Conversation Auto-Insert & Violation Recovery guards
+  // Turn-1 New-Conversation Auto-Insert, Page-Load History Guard & Violation Recovery guards
   private isInterceptingTurnOne = false;
   private isViolationRecoveryRunning = false;
   private turnOneAutoInsertedSession = '';
+  private hasLiveTurnInCurrentSession = false;
+  private historicalPreElements = new WeakSet<Element>();
 
   private boundTurnOneKeydown = (e: KeyboardEvent) => {
     void this.handleTurnOneKeydown(e);
@@ -67,12 +71,18 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     }
     await super.initialize(context);
     this.lastUrl = window.location.href;
+    this.lastChatKey = this.currentChatKey();
     this.setupUrlTracking();
   }
 
   async activate(): Promise<void> {
     if (this.currentStatus === 'active') return;
     await super.activate();
+    (window as any).mcpAdapter = this;
+    this.lastUrl = window.location.href;
+    this.lastChatKey = this.currentChatKey();
+    this.hasLiveTurnInCurrentSession = false;
+    this.sealExistingPreBlocksAsHistorical();
     logger.debug('[GeminiEnterpriseAdapter] Activated on', window.location.href);
 
     this.injectFastStreamScript();
@@ -88,9 +98,17 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
           const ui = useUIStore.getState();
           return Boolean(ui.mcpEnabled && ui.preferences?.autoInsert && ui.preferences?.autoSubmit);
         },
-        onTriggerViolationRecovery: async (recoveryPrompt: string) => {
-          return this.runPolicyViolationRecovery(recoveryPrompt);
+        isAutoSubmitEnabled: () => {
+          const ui = useUIStore.getState();
+          return Boolean(ui.mcpEnabled && ui.preferences?.autoSubmit);
         },
+        onTriggerViolationRecovery: async (recoveryPrompt: string, shouldAutoSubmit: boolean) => {
+          return this.runPolicyViolationRecovery(recoveryPrompt, shouldAutoSubmit);
+        },
+        onLiveTurnInitiated: () => {
+          this.markLiveTurnStarted();
+        },
+        isLiveTurnActive: () => this.hasLiveTurnInCurrentSession,
       });
     }
     this.hud.start();
@@ -158,21 +176,100 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     }
   }
 
+  private syncUrlTrackingState(): void {
+    const current = window.location.href;
+    const nextChatKey = this.currentChatKey();
+    if (current === this.lastUrl && nextChatKey === this.lastChatKey) {
+      return;
+    }
+
+    const prevUrl = this.lastUrl;
+    const prevChatKey = this.lastChatKey;
+    this.lastUrl = current;
+    this.lastChatKey = nextChatKey;
+
+    if (nextChatKey === '__new_chat__') {
+      this.turnOneAutoInsertedSession = '';
+      this.hasLiveTurnInCurrentSession = false;
+    } else if (prevChatKey !== nextChatKey) {
+      // Keep live-turn permission ONLY when Turn 1 on /home or /session/- just received its /session/<id> URL
+      const isTurnOneAcquiringSession =
+        prevChatKey === '__new_chat__' && this.hasLiveTurnInCurrentSession;
+      if (!isTurnOneAcquiringSession) {
+        this.hasLiveTurnInCurrentSession = false;
+        this.sealExistingPreBlocksAsHistorical();
+      }
+    }
+
+    if (prevUrl && prevUrl !== current) {
+      logger.debug(`[GeminiEnterpriseAdapter] URL changed: ${prevUrl} -> ${current}`);
+      setTimeout(() => this.checkAndRestorePopover(), 600);
+    }
+  }
+
   private setupUrlTracking(): void {
     if (this.urlCheckInterval !== null) return;
     this.urlCheckInterval = setInterval(() => {
-      const current = window.location.href;
-      if (current !== this.lastUrl) {
-        const prev = this.lastUrl;
-        this.lastUrl = current;
-        const pathname = window.location.pathname;
-        if (/\/home(?:\/|\$|\?)/.test(pathname) || /\/session\/-\/?\$/.test(pathname)) {
-          this.turnOneAutoInsertedSession = '';
-        }
-        logger.debug(`[GeminiEnterpriseAdapter] URL changed: ${prev} -> ${current}`);
-        setTimeout(() => this.checkAndRestorePopover(), 600);
-      }
+      this.syncUrlTrackingState();
     }, 1000);
+  }
+
+  private sealExistingPreBlocksAsHistorical(): void {
+    try {
+      const existing = this.queryAllDeep('pre, code');
+      for (const el of existing) {
+        this.historicalPreElements.add(el);
+      }
+    } catch {
+      // Ignore transient DOM traversal errors during early hydration
+    }
+  }
+
+  private findClosestHostTag(el: Element | null, tagNameLower: string): Element | null {
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur.localName === tagNameLower) {
+        return cur;
+      }
+      if (cur.parentElement) {
+        cur = cur.parentElement;
+      } else {
+        const root = cur.getRootNode();
+        cur = root instanceof ShadowRoot ? root.host : null;
+      }
+    }
+    return null;
+  }
+
+  public markLiveTurnStarted(): void {
+    this.syncUrlTrackingState();
+    if (!this.hasLiveTurnInCurrentSession) {
+      // Seal every <pre>/<code> already in the DOM BEFORE the new live response streams in
+      this.sealExistingPreBlocksAsHistorical();
+      this.hasLiveTurnInCurrentSession = true;
+    }
+  }
+
+  /**
+   * Authoritative Bug A guard: returns true ONLY if `block` belongs to a live assistant turn
+   * initiated during this session view (never on page load, refresh, or SPA switch to old chats).
+   */
+  public canAutoExecuteBlock(block: HTMLElement): boolean {
+    this.syncUrlTrackingState();
+    if (!this.hasLiveTurnInCurrentSession) {
+      return false;
+    }
+    if (this.historicalPreElements.has(block)) {
+      return false;
+    }
+    const ownerSummary = this.findClosestHostTag(block, 'ucs-summary');
+    if (ownerSummary) {
+      const summaries = this.queryAllDeep('ucs-summary');
+      if (summaries.length > 0 && summaries.at(-1) !== ownerSummary) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // ============================================================================
@@ -300,27 +397,72 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     return candidates.find(el => this.isElementVisible(el)) ?? candidates.at(0) ?? null;
   }
 
+  private isSearchBarMarkedEmpty(): boolean {
+    const searchBar = this.queryDeep<HTMLElement>('ucs-search-bar');
+    const mainDiv = searchBar?.shadowRoot?.querySelector('div.main');
+    return Boolean(mainDiv?.classList.contains('is-empty'));
+  }
+
+  private async flushMicrotasks(ticks = 12): Promise<void> {
+    for (let i = 0; i < ticks; i++) {
+      await new Promise<void>(resolve => {
+        const mc = new MessageChannel();
+        mc.port1.onmessage = () => resolve();
+        mc.port2.postMessage(null);
+      });
+    }
+  }
+
+  private clearEditorSafely(editor: HTMLElement): void {
+    const p = document.createElement('p');
+    const br = document.createElement('br');
+    br.className = 'ProseMirror-trailingBreak';
+    p.appendChild(br);
+    editor.replaceChildren(p);
+    editor.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        inputType: 'deleteContentBackward',
+      }),
+    );
+  }
+
   private readEditorPlainText(editor: HTMLElement): string {
+    if (this.isSearchBarMarkedEmpty()) return '';
     const clone = editor.cloneNode(true) as HTMLElement;
-    clone.querySelectorAll('.placeholder, .ProseMirror-widget, [aria-hidden="true"]').forEach(n => n.remove());
-    return (clone.innerText ?? clone.textContent ?? '').replace(/\u200b/g, '').trim();
+    clone
+      .querySelectorAll('.placeholder, .ProseMirror-widget, [aria-hidden="true"], [contenteditable="false"]')
+      .forEach(n => n.remove());
+    const text = (clone.innerText ?? clone.textContent ?? '').replace(/\u200b/g, '').trim();
+    if (text === 'Ask Gemini Enterprise' || text === 'Ask a follow-up') return '';
+    return text;
   }
 
   /**
    * Provide chip-bar anchor points so `inputChips` renders compact removable chips above the omnibar.
+   * Note: On Gemini Enterprise, `<ucs-prosemirror-editor>` and `<ucs-search-bar>` do not render arbitrary
+   * light-DOM children (`0x0` px); prepending inside `ucs-search-bar.shadowRoot`'s `div.form-elements`
+   * renders chips cleanly at the top of the omnibar card.
    */
   getChipAnchors(): ChipAnchors | null {
     const input = this.findProseMirrorEditor();
     if (!input) return null;
 
-    const omnibarHost =
-      this.queryDeep<HTMLElement>('ucs-omnibar, ucs-agent-bar, #agent-search-prosemirror-editor') ||
+    const searchBar = this.queryDeep<HTMLElement>('ucs-search-bar');
+    const formElements = searchBar?.shadowRoot?.querySelector<HTMLElement>('div.form-elements');
+    const container =
+      formElements ||
+      this.queryDeep<HTMLElement>('ucs-omnibar') ||
+      this.queryDeep<HTMLElement>('ucs-agent-bar') ||
+      searchBar?.parentElement ||
       input.parentElement;
-    if (!omnibarHost) return null;
+    if (!container) return null;
 
     return {
       input,
-      container: omnibarHost,
+      container,
       submitButtonSelector: GeminiEnterpriseAdapter.SUBMIT_SELECTOR,
     };
   }
@@ -337,19 +479,21 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   }
 
   private isNewConversationTurnOne(): boolean {
-    const pathname = window.location.pathname;
-    const isLandingUrl = /\/home(?:\/|\$|\?)/.test(pathname) || /\/session\/-\/?\$/.test(pathname);
-    const visibleUserQueries = this.queryAllDeep('div.query, .user-query, ucs-query').filter(el =>
-      this.isElementVisible(el),
-    );
-    if (!isLandingUrl && visibleUserQueries.length > 0) {
+    this.syncUrlTrackingState();
+    // Bug C fix: any /session/<real-id> URL is an existing conversation — never auto-insert instructions
+    if (this.currentChatKey() !== '__new_chat__') {
       return false;
     }
-    if (
-      this.turnOneAutoInsertedSession !== '' &&
-      this.turnOneAutoInsertedSession === this.currentChatKey() &&
-      visibleUserQueries.length === 0
-    ) {
+    const pathname = window.location.pathname;
+    const isLandingUrl = /\/home(?:\/|\$|\?)/.test(pathname) || /\/session\/-\/?\$/.test(pathname);
+    if (!isLandingUrl) {
+      return false;
+    }
+    if (this.turnOneAutoInsertedSession !== '' || this.hasLiveTurnInCurrentSession) {
+      return false;
+    }
+    // Reject if a conversation turn summary is already rendered in the current view
+    if (this.queryAllDeep('ucs-summary').some(el => this.isElementVisible(el))) {
       return false;
     }
     return true;
@@ -409,6 +553,8 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       if (!captured) {
         await this.insertText(`\n\n---\n${instructions}`);
       }
+      this.markLiveTurnStarted();
+      this.markLiveTurnStarted();
       this.hud?.notifySubmissionStarted(true);
       await this.submitForm();
     } catch (err) {
@@ -463,36 +609,56 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     await this.interceptAndSubmitTurnOne();
   }
 
-  private async runPolicyViolationRecovery(recoveryPrompt: string): Promise<boolean> {
+  private async runPolicyViolationRecovery(recoveryPrompt: string, shouldAutoSubmit = true): Promise<boolean> {
     if (this.isViolationRecoveryRunning) return false;
+    const ui = useUIStore.getState();
+    if (!ui.mcpEnabled) return false;
+
     this.isViolationRecoveryRunning = true;
     try {
       inputChips.teardown();
-      await new Promise(r => setTimeout(r, 450));
+      if (document.hidden) {
+        await this.flushMicrotasks(20);
+      } else {
+        await new Promise(r => setTimeout(r, 250));
+      }
 
       const editor = this.findProseMirrorEditor();
       if (!editor) return false;
 
       if (this.readEditorPlainText(editor).length > 0) {
-        editor.innerHTML = '<p><br class="ProseMirror-trailingBreak"></p>';
-        editor.dispatchEvent(
-          new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward' }),
-        );
-        await new Promise(r => setTimeout(r, 80));
+        this.clearEditorSafely(editor);
+        await this.flushMicrotasks(10);
       }
 
+      // Pass undefined options so recoveryPrompt inserts directly into .ProseMirror (not as a chip)
       const inserted = await this.insertText(recoveryPrompt);
       if (!inserted) return false;
 
-      await new Promise(r => setTimeout(r, 250));
+      await this.flushMicrotasks(15);
+
+      // Bug F: Only auto-submit when the user has Auto Submit enabled
+      if (!shouldAutoSubmit) {
+        return true;
+      }
+
+      if (!document.hidden) {
+        await new Promise(r => setTimeout(r, 150));
+      }
       return await this.submitForm();
     } catch (err) {
       logger.error('[GeminiEnterpriseAdapter] Error running policy-violation recovery:', err);
       return false;
     } finally {
-      window.setTimeout(() => {
-        this.isViolationRecoveryRunning = false;
-      }, 800);
+      if (document.hidden) {
+        void this.flushMicrotasks(25).then(() => {
+          this.isViolationRecoveryRunning = false;
+        });
+      } else {
+        window.setTimeout(() => {
+          this.isViolationRecoveryRunning = false;
+        }, 800);
+      }
     }
   }
 
@@ -620,10 +786,13 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
         p.appendChild(trailing);
       }
 
-      editor.innerHTML = '';
-      editor.appendChild(p);
-      editor.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText' }));
-      editor.dispatchEvent(new Event('change', { bubbles: true }));
+      // Trusted-Types CSP safe DOM replacement (never assign raw HTML on vertexaisearch.cloud.google.com)
+      editor.replaceChildren(p);
+      editor.dispatchEvent(
+        new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText' }),
+      );
+      editor.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      await this.flushMicrotasks(12);
 
       this.context.eventBus.emit('adapter:text-inserted', { text: normalized, adapter: this.name });
       return true;
@@ -633,9 +802,12 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     }
   }
 
-  private async waitForSubmitButton(timeoutMs = 1500): Promise<HTMLElement | null> {
+  private async waitForSubmitButton(timeoutMs = 1800): Promise<HTMLElement | null> {
+    await this.flushMicrotasks(12);
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    let polls = 0;
+    while (Date.now() < deadline || polls === 0) {
+      polls++;
       const innerButtons = this.queryAllDeep<HTMLButtonElement>('button[aria-label="Submit"]');
       for (const btn of innerButtons) {
         const insideCard = Boolean(btn.closest('.session-request-info-container'));
@@ -644,16 +816,26 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
         }
       }
 
-      const mdHosts = this.queryAllDeep<HTMLElement>('md-icon-button[data-aria-label="Submit"]');
+      const mdHosts = this.queryAllDeep<HTMLElement>(
+        'md-filled-tonal-icon-button.send-button.submit, md-filled-tonal-icon-button[data-aria-label="Submit"], md-icon-button[data-aria-label="Submit"]',
+      );
       for (const host of mdHosts) {
-        if (this.isElementVisible(host)) {
+        if (host.classList.contains('microphone') || host.getAttribute('data-aria-label') === 'Use microphone') {
+          continue;
+        }
+        if (this.isElementVisible(host) && !(host as any).disabled) {
           const inner = host.shadowRoot?.querySelector<HTMLButtonElement>('button');
           if (inner && !inner.disabled) return inner;
           return host;
         }
       }
 
-      await new Promise(r => setTimeout(r, 60));
+      if (document.hidden) {
+        await this.flushMicrotasks(15);
+        if (polls >= 8) break;
+      } else {
+        await new Promise(r => setTimeout(r, 60));
+      }
     }
     return null;
   }
@@ -661,7 +843,11 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   async submitForm(): Promise<boolean> {
     try {
       await inputChips.flushBeforeSubmit(this);
-      await new Promise(r => setTimeout(r, 250));
+      if (document.hidden) {
+        await this.flushMicrotasks(18);
+      } else {
+        await new Promise(r => setTimeout(r, 180));
+      }
 
       const editor = this.findProseMirrorEditor();
       if (!editor || this.readEditorPlainText(editor).length === 0) {
@@ -669,6 +855,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
         return false;
       }
 
+      this.markLiveTurnStarted();
       this.hud?.notifySubmissionStarted(false);
 
       const submitBtn = await this.waitForSubmitButton(1400);
@@ -740,7 +927,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     }
 
     const submitHost = this.queryDeep<HTMLElement>(
-      'md-icon-button[data-aria-label="Submit"], button[aria-label="Submit"], md-icon-button[data-aria-label*="microphone" i], button[aria-label*="microphone" i]',
+      'md-filled-tonal-icon-button.send-button.submit, .send-button, md-icon-button[data-aria-label="Submit"], button[aria-label="Submit"], md-icon-button[data-aria-label*="microphone" i], button[aria-label*="microphone" i]',
     );
     if (submitHost && submitHost.parentElement) {
       return { parent: submitHost.parentElement, referenceNode: submitHost };
@@ -825,23 +1012,42 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
                     autoExecute: uiState.preferences?.autoExecute ?? false,
                   };
                 },
-                setMCPEnabled: (enabled: boolean) => useUIStore.getState().setMCPEnabled(enabled, 'popover'),
-                setAutoInsert: (enabled: boolean) => useUIStore.getState().updatePreferences({ autoInsert: enabled }),
-                setAutoSubmit: (enabled: boolean) => useUIStore.getState().updatePreferences({ autoSubmit: enabled }),
-                setAutoExecute: (enabled: boolean) => useUIStore.getState().updatePreferences({ autoExecute: enabled }),
-                updateUI: () => {},
+                setMCPEnabled: (enabled: boolean) => {
+                  useUIStore.getState().setMCPEnabled(enabled, 'popover');
+                  const sidebarManager = (window as any).activeSidebarManager;
+                  if (sidebarManager) {
+                    if (enabled) sidebarManager.show?.().catch(() => {});
+                    else sidebarManager.hide?.().catch(() => {});
+                  }
+                  toggleStateManager.updateUI();
+                },
+                setAutoInsert: (enabled: boolean) => {
+                  useUIStore.getState().updatePreferences({ autoInsert: enabled });
+                  toggleStateManager.updateUI();
+                },
+                setAutoSubmit: (enabled: boolean) => {
+                  useUIStore.getState().updatePreferences({ autoSubmit: enabled });
+                  toggleStateManager.updateUI();
+                },
+                setAutoExecute: (enabled: boolean) => {
+                  useUIStore.getState().updatePreferences({ autoExecute: enabled });
+                  toggleStateManager.updateUI();
+                },
+                updateUI: () => {
+                  container.dispatchEvent(
+                    new CustomEvent('mcp:update-toggle-state', {
+                      detail: { toggleState: toggleStateManager.getState() },
+                    }),
+                  );
+                },
               };
 
               const root = ReactDOM.createRoot(container);
+              // Omit adapterButtonConfig so MCPPopover uses its built-in rounded .mcp-main-button pill
+              // (whose styles are automatically injected into the host ShadowRoot by useInjectStyles).
               root.render(
                 React.createElement(MCPPopover, {
                   toggleStateManager: toggleStateManager as any,
-                  adapterButtonConfig: {
-                    className: 'mcp-gemini-enterprise-button-base',
-                    contentClassName: 'mcp-gemini-enterprise-button-content',
-                    textClassName: 'mcp-gemini-enterprise-button-text',
-                    activeClassName: 'mcp-button-active',
-                  },
                   adapterName: this.name,
                 }),
               );

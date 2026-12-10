@@ -29,12 +29,24 @@ const STORAGE_KEY = 'mcp_url_based_function_history';
 // Cleanup / growth-limiting knobs (single source of truth)
 const CLEANUP = {
   TTL_MS: 14 * 24 * 60 * 60 * 1000, // entries older than 14 days
-  MAX_ENTRIES_PER_URL: 50,
-  MAX_ENTRIES_TOTAL: 500,
+  MAX_ENTRIES_PER_URL: 250,
+  MAX_ENTRIES_TOTAL: 1500,
   MAX_TOTAL_BYTES: 512 * 1024, // serialized blob cap
   MAX_ENTRY_BYTES: 64 * 1024, // single record cap → params omitted
   PERIODIC_MS: 10 * 60 * 1000, // re-prune while page stays open
 } as const;
+
+const normalizeStorageUrl = (rawUrl: string): string => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.includes('vertexaisearch.cloud.google.com') && parsed.pathname.includes('/session/')) {
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    }
+  } catch {
+    // Keep rawUrl fallback
+  }
+  return rawUrl;
+};
 
 // Memoized blob so completed renders don't re-parse the whole thing every time.
 let memo: URLBasedFunctionHistory | null = null;
@@ -77,8 +89,8 @@ export const storeExecutedFunction = (
   params: Record<string, any>,
   contentSignature: string,
 ): ExecutedFunction => {
-  // Get current URL
-  const url = window.location.href;
+  // Get normalized current URL
+  const url = normalizeStorageUrl(window.location.href);
 
   // Create the execution record
   let executionRecord: ExecutedFunction = {
@@ -290,15 +302,11 @@ export const getExecutedFunctions = (): (ExecutedFunction & { url: string })[] =
  * @returns Array of executed function records for the current URL
  */
 export const getExecutedFunctionsForCurrentUrl = (): ExecutedFunction[] => {
-  const currentUrl = window.location.href;
+  const rawUrl = window.location.href;
+  const normUrl = normalizeStorageUrl(rawUrl);
   const storage = getURLBasedStorage();
-
-  // Direct access to current URL's functions
-  if (!storage[currentUrl]) {
-    return [];
-  }
-
-  return Object.values(storage[currentUrl]);
+  const merged = { ...(storage[rawUrl] || {}), ...(storage[normUrl] || {}) };
+  return Object.values(merged);
 };
 
 /**
@@ -331,19 +339,12 @@ export const getPreviousExecution = (
   callId: string,
   contentSignature: string,
 ): ExecutedFunction | null => {
-  const currentUrl = window.location.href;
+  const rawUrl = window.location.href;
+  const normUrl = normalizeStorageUrl(rawUrl);
   const storage = getURLBasedStorage();
-
-  // Check if URL exists in storage
-  if (!storage[currentUrl]) {
-    return null;
-  }
-
-  // Generate the execution key
   const executionKey = generateExecutionKey(functionName, callId, contentSignature);
 
-  // Direct lookup by key
-  return storage[currentUrl][executionKey] || null;
+  return storage[normUrl]?.[executionKey] || storage[rawUrl]?.[executionKey] || null;
 };
 
 /**
@@ -354,16 +355,13 @@ export const getPreviousExecution = (
  * @returns The executed function record if found, null otherwise
  */
 export const getPreviousExecutionLegacy = (callId: string, contentSignature: string): ExecutedFunction | null => {
-  const currentUrl = window.location.href;
+  const rawUrl = window.location.href;
+  const normUrl = normalizeStorageUrl(rawUrl);
   const storage = getURLBasedStorage();
-
-  // Check if URL exists in storage
-  if (!storage[currentUrl]) {
-    return null;
-  }
+  const bucket = { ...(storage[rawUrl] || {}), ...(storage[normUrl] || {}) };
 
   // Find by callId and contentSignature
-  const functionEntry = Object.entries(storage[currentUrl]).find(
+  const functionEntry = Object.entries(bucket).find(
     ([_, func]) => func.callId === callId && func.contentSignature === contentSignature,
   );
 

@@ -27,7 +27,8 @@ const POS_STORAGE_KEY = 'ge_ios_widget_pos_v3';
 const MAX_VIOLATION_RETRIES = 2;
 
 const STOP_SELECTOR = 'button[aria-label="Stop"], [data-aria-label="Stop"]';
-const SUBMIT_SELECTOR = '[data-aria-label="Submit"], button[aria-label="Submit"]';
+const SUBMIT_SELECTOR =
+  'md-filled-tonal-icon-button.send-button.submit, md-filled-tonal-icon-button[data-aria-label="Submit"], md-icon-button[data-aria-label="Submit"], [data-aria-label="Submit"], button[aria-label="Submit"]';
 const COMPOSER_SELECTOR = '#agent-search-prosemirror-editor, ucs-prosemirror-editor, .ProseMirror[contenteditable="true"]';
 const LIVE_CARD_SELECTOR = '.session-request-info-container.live-state';
 const CARD_CONTROLS_SELECTOR = 'button, md-filled-button, [role="button"], [data-aria-label="Send"]';
@@ -70,7 +71,10 @@ export interface ToolCallLogEntry {
 
 export interface HudCallbacks {
   isAutoLoopEnabled: () => boolean;
-  onTriggerViolationRecovery: (recoveryPrompt: string) => Promise<boolean>;
+  isAutoSubmitEnabled: () => boolean;
+  onTriggerViolationRecovery: (recoveryPrompt: string, shouldAutoSubmit: boolean) => Promise<boolean>;
+  onLiveTurnInitiated?: () => void;
+  isLiveTurnActive?: () => boolean;
 }
 
 /**
@@ -148,6 +152,7 @@ const LOG_POPOVER_STYLES = `
     overflow: hidden;
   }
   .header {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -181,11 +186,29 @@ const LOG_POPOVER_STYLES = `
     background: rgba(255, 255, 255, 0.18);
   }
   .list {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
     padding: 6px;
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .list::-webkit-scrollbar {
+    width: 6px;
+  }
+  .list::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .list::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.26);
+    border-radius: 999px;
+  }
+  .list::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.42);
   }
   .empty {
     padding: 22px 14px;
@@ -194,12 +217,14 @@ const LOG_POPOVER_STYLES = `
     color: rgba(235, 235, 245, 0.55);
   }
   .entry {
+    flex-shrink: 0;
     border-radius: 10px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     background: rgba(255, 255, 255, 0.03);
     overflow: hidden;
   }
   .entry-row {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -439,8 +464,11 @@ export class GeminiEnterpriseHud {
         this.alertActive ||
         Date.now() <= this.pendingSubmissionUntil ||
         this.activeToolIds.size > 0 ||
+        ((window as any).__mcpAutoExecScheduled || 0) > 0 ||
+        ((window as any).__mcpExecPending || 0) > 0 ||
+        (window as any).__mcpPendingAutoInsert === true ||
         (window as any).__mcpPendingAutoSubmit === true ||
-        ((window as any).__mcpExecPending || 0) > 0;
+        (window as any).__mcpDeferredToolCallPending === true;
       if (isBusy || Date.now() - this.lastScanAt >= 1500) {
         this.scanConversation();
       }
@@ -500,6 +528,7 @@ export class GeminiEnterpriseHud {
   public notifySubmissionStarted(isUserInitiated = false): void {
     this.prepareNotifications();
     this.checkSession();
+    this.callbacks.onLiveTurnInitiated?.();
     this.pendingSubmissionUntil = Date.now() + 30000;
     this.waitingForNewTurn = false;
     if (isUserInitiated) {
@@ -618,6 +647,7 @@ export class GeminiEnterpriseHud {
 
   private isToolCurrentlyExecuting(): boolean {
     if (this.activeToolIds.size > 0) return true;
+    if (((window as any).__mcpAutoExecScheduled || 0) > 0) return true;
     if (((window as any).__mcpExecPending || 0) > 0) return true;
     for (const [root] of this.roots) {
       try {
@@ -630,6 +660,8 @@ export class GeminiEnterpriseHud {
   }
 
   private isAutoSubmitBridgeInFlight(): boolean {
+    if ((window as any).__mcpDeferredToolCallPending === true) return true;
+    if ((window as any).__mcpPendingAutoInsert === true) return true;
     if ((window as any).__mcpPendingAutoSubmit === true) return true;
     if (this.callbacks.isAutoLoopEnabled() && Date.now() - this.lastToolEndedAt < AUTO_SUBMIT_GRACE_MS) {
       return true;
@@ -1313,19 +1345,26 @@ export class GeminiEnterpriseHud {
     const panel = this.logShadow?.querySelector<HTMLElement>('.panel');
     if (!panel || !this.widget) return;
     const wRect = this.widget.getBoundingClientRect();
-    const pRect = panel.getBoundingClientRect();
     const margin = 12;
+    const gap = 10;
+    const maxCap = Math.min(520, window.innerHeight - margin * 2);
 
-    // Prefer opening above the widget; fall back to below if widget is near top of screen
-    let top = wRect.top - pRect.height - 10;
-    if (top < margin) {
-      top = Math.min(window.innerHeight - pRect.height - margin, wRect.bottom + 10);
-    }
+    // Prefer opening above the widget when >=260px fits (or more room than below); clamp maxHeight so .list always scrolls
+    const spaceAbove = wRect.top - margin - gap;
+    const spaceBelow = window.innerHeight - wRect.bottom - margin - gap;
+    const openAbove = spaceAbove >= 260 || spaceAbove >= spaceBelow;
+    const availHeight = Math.max(180, Math.min(maxCap, openAbove ? spaceAbove : spaceBelow));
+    panel.style.maxHeight = `${Math.round(availHeight)}px`;
+
+    const pRect = panel.getBoundingClientRect();
+    let top = openAbove ? wRect.top - pRect.height - gap : wRect.bottom + gap;
+    top = Math.max(margin, Math.min(top, window.innerHeight - pRect.height - margin));
+
     let left = wRect.right - pRect.width;
     left = Math.max(margin, Math.min(left, window.innerWidth - pRect.width - margin));
 
     panel.style.left = `${Math.round(left)}px`;
-    panel.style.top = `${Math.round(Math.max(margin, top))}px`;
+    panel.style.top = `${Math.round(top)}px`;
   }
 
   private renderLogPopover(): void {
@@ -1338,8 +1377,8 @@ export class GeminiEnterpriseHud {
     }
     if (!this.logShadow) return;
 
-    // Rebuild Shadow DOM cleanly
-    this.logShadow.innerHTML = '';
+    // Preserve current scroll offset across row expand/collapse or incoming tool updates
+    const prevScrollTop = this.logShadow.querySelector<HTMLElement>('.list')?.scrollTop ?? 0;
     const style = document.createElement('style');
     style.textContent = LOG_POPOVER_STYLES;
 
@@ -1462,8 +1501,17 @@ export class GeminiEnterpriseHud {
     }
 
     panel.appendChild(list);
-    this.logShadow.append(style, panel);
-    requestAnimationFrame(() => this.positionLogPopover());
+    this.logShadow.replaceChildren(style, panel);
+    if (prevScrollTop > 0) {
+      list.scrollTop = prevScrollTop;
+    }
+    this.positionLogPopover();
+    requestAnimationFrame(() => {
+      this.positionLogPopover();
+      if (prevScrollTop > 0 && list.scrollTop === 0) {
+        list.scrollTop = prevScrollTop;
+      }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1516,45 +1564,52 @@ export class GeminiEnterpriseHud {
   }
 
   private findViolationLeafElements(): Element[] {
-    if (this.dirtyViolationRoots.size === 0) return [];
-
-    const matches: Element[] = [];
+    const found: Element[] = [];
     const pattern = /cannot reply as the input prompt is a security policy violation/i;
+    this.dirtyViolationRoots.clear();
 
-    for (const root of this.dirtyViolationRoots) {
-      if (root instanceof ShadowRoot && !root.host.isConnected) continue;
-      // Fast root-level check before querying thousands of div/p/span elements
-      const rootText = root instanceof Document ? root.body?.textContent || '' : root.textContent || '';
-      if (!pattern.test(rootText)) continue;
+    // Match ONLY genuine Gemini Enterprise <ucs-banned-answer> notification banners
+    // (never quoted markdown prose, code blocks, or user messages).
+    for (const [root] of this.roots) {
+      if (!(root instanceof ShadowRoot)) continue;
+      const host = root.host;
+      if (!host || !host.isConnected || host.localName !== 'ucs-banned-answer') continue;
 
-      const candidates = root.querySelectorAll('div, p, span, ucs-summary, [role="alert"]');
+      const candidates = root.querySelectorAll('#policy-violation-content, .banner-container .content-text');
       for (let i = 0; i < candidates.length; i++) {
         const el = candidates[i];
-        const txt = (el.textContent || '').trim();
-        if (!txt || txt.length > 320 || !pattern.test(txt)) continue;
-        if (this.isExcludedFromViolationScan(el)) continue;
-        // Prefer innermost element carrying the refusal sentence
-        let childAlsoMatches = false;
-        for (let j = 0; j < el.children.length; j++) {
-          if (pattern.test((el.children[j].textContent || '').trim())) {
-            childAlsoMatches = true;
-            break;
-          }
-        }
-        if (!childAlsoMatches) {
-          matches.push(el);
-        }
+        const text = (el.textContent || '').trim();
+        if (!text || !pattern.test(text)) continue;
+        if (this.hasVisibilityBlocker(el)) continue;
+        found.push(el);
       }
     }
-    this.dirtyViolationRoots.clear();
-    return matches;
+    return found;
+  }
+
+  private isInLatestSummaryTurn(el: Element): boolean {
+    let cur: Element | null = el;
+    let ownerSummary: Element | null = null;
+    while (cur) {
+      if (cur.localName === 'ucs-summary') {
+        ownerSummary = cur;
+        break;
+      }
+      cur = this.composedParent(cur);
+    }
+    if (!ownerSummary) return false;
+
+    for (const [root] of this.roots) {
+      if (root instanceof ShadowRoot && root.host?.localName === 'ucs-conversation' && root.host.isConnected) {
+        const summaries = root.querySelectorAll('ucs-summary');
+        return summaries.length > 0 && summaries.item(summaries.length - 1) === ownerSummary;
+      }
+    }
+    return true;
   }
 
   private seedExistingViolations(): void {
     this.discoverShadowRoots(document);
-    for (const [root] of this.roots) {
-      this.dirtyViolationRoots.add(root);
-    }
     for (const el of this.findViolationLeafElements()) {
       this.seenViolationNodes.add(el);
     }
@@ -1562,6 +1617,7 @@ export class GeminiEnterpriseHud {
 
   private checkNewPolicyViolations(): boolean {
     if (!this.initialViolationSeedDone) return false;
+
     const leaves = this.findViolationLeafElements();
     let freshNode: Element | null = null;
     for (const el of leaves) {
@@ -1570,25 +1626,49 @@ export class GeminiEnterpriseHud {
         freshNode = el;
       }
     }
-    if (!freshNode) return false;
-    if (Date.now() - this.lastViolationRecoveryAt < 5000) return true;
 
-    this.lastViolationRecoveryAt = Date.now();
-    this.clearSettleTimer();
+    if (!freshNode) return false;
+
+    // Never trigger on page refresh (F5), initial session hydration, or scrollback hydration:
+    // require a user/automation-initiated turn in the current session AND the latest <ucs-summary> turn.
+    const liveTurnActive = this.callbacks.isLiveTurnActive ? this.callbacks.isLiveTurnActive() : false;
+    const turnInFlight = liveTurnActive && (this.turn !== null || Date.now() <= this.pendingSubmissionUntil);
+    if (!turnInFlight || !this.isInLatestSummaryTurn(freshNode)) {
+      return false;
+    }
+
+    // Debounce rapid duplicate DOM mutations from the same refusal banner
+    const now = Date.now();
+    if (now - this.lastViolationRecoveryAt < 2500) {
+      return false;
+    }
+    this.lastViolationRecoveryAt = now;
 
     if (this.consecutiveViolationRetries < MAX_VIOLATION_RETRIES) {
       this.consecutiveViolationRetries += 1;
       const attempt = this.consecutiveViolationRetries;
       const promptText = buildViolationRecoveryPrompt(attempt);
-      logger.warn(`[GeminiEnterpriseHud] Security policy violation detected; sending recovery prompt (attempt ${attempt})`);
-      this.showInPagePopup(`⚠️ Input filter hit — auto-recovering (${attempt}/${MAX_VIOLATION_RETRIES})…`);
-      this.notifySubmissionStarted(false);
-      void this.callbacks.onTriggerViolationRecovery(promptText);
+      const shouldAutoSubmit = this.callbacks.isAutoSubmitEnabled();
+
+      if (shouldAutoSubmit) {
+        logger.warn(`[GeminiEnterpriseHud] Policy violation detected — auto-recovering & sending (attempt ${attempt}/${MAX_VIOLATION_RETRIES})`);
+        this.showInPagePopup(`⚠️ Input filter hit — auto-recovering (${attempt}/${MAX_VIOLATION_RETRIES})…`);
+        this.notifySubmissionStarted(false);
+        void this.callbacks.onTriggerViolationRecovery(promptText, true);
+      } else {
+        logger.warn(`[GeminiEnterpriseHud] Policy violation detected — inserting recovery prompt without auto-send (Auto Submit is off)`);
+        this.turn = null;
+        this.clearSettleTimer();
+        void this.callbacks.onTriggerViolationRecovery(promptText, false);
+        this.startCompletionAlert('Input filter hit — recovery prompt inserted (Auto Submit is off).');
+      }
       return true;
     }
 
-    // Exceeded max auto-retries -> finish timer and alert user for manual intervention
+    // Exceeded max retries — stop looping and alert user immediately
+    logger.warn('[GeminiEnterpriseHud] Policy violation persisted after max retries — alerting user');
     this.turn = null;
+    this.clearSettleTimer();
     this.startCompletionAlert('Policy filter blocked prompt twice — manual review needed.');
     return true;
   }
@@ -1635,6 +1715,7 @@ export class GeminiEnterpriseHud {
 
   private beginStream(): (result: 'closed' | 'failed') => void {
     this.checkSession();
+    this.callbacks.onLiveTurnInitiated?.();
     this.waitingForNewTurn = false;
     const current = this.beginTurn(true);
     const revision = current.revision;
@@ -1749,7 +1830,13 @@ export class GeminiEnterpriseHud {
     }
 
     // Priority 3: Gemini is actively generating OR auto-submit bridge is handing tool result back -> RED working mode
-    if ((stop && !this.waitingForNewTurn) || (this.turn && this.turn.streams.size > 0) || autoSubmitPending) {
+    // Note: autoSubmitPending only extends an active/submitted turn — never manufactures a phantom turn from idle.
+    const hasActiveOrPendingTurn = this.turn !== null || Date.now() <= this.pendingSubmissionUntil;
+    if (
+      (stop && !this.waitingForNewTurn) ||
+      (this.turn && this.turn.streams.size > 0) ||
+      (autoSubmitPending && hasActiveOrPendingTurn)
+    ) {
       this.beginTurn(false);
       this.clearSettleTimer();
       if (this.currentMode !== 'working') {
@@ -1804,7 +1891,12 @@ export class GeminiEnterpriseHud {
     const isBusy =
       this.turn !== null ||
       Date.now() <= this.pendingSubmissionUntil ||
-      this.activeToolIds.size > 0;
+      this.activeToolIds.size > 0 ||
+      ((window as any).__mcpAutoExecScheduled || 0) > 0 ||
+      ((window as any).__mcpExecPending || 0) > 0 ||
+      (window as any).__mcpPendingAutoInsert === true ||
+      (window as any).__mcpPendingAutoSubmit === true ||
+      (window as any).__mcpDeferredToolCallPending === true;
 
     if (isBusy) {
       if (this.scanQueued) return;

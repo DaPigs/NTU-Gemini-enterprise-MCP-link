@@ -503,6 +503,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
         setStatus('error');
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
+        // Record failed executions in URL history too so historical errors never re-run
+        storeExecutedFunction(functionName, callId, parameters, contentSignature);
 
         // Return the failure to the model too, as its own tool-result chip, so a
         // partially-failing multi-call batch still reports every call's outcome.
