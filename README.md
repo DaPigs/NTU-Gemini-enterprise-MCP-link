@@ -6,6 +6,27 @@ A real-time local workstation bridge that connects **Google Gemini Enterprise** 
 
 ---
 
+## Credits, Third-Party Licenses & Modifications
+
+### Project Roles & Engineering Attribution
+- **DaPigs** — Product Management, Requirements Direction, Integration Testing & QA (`Copyright (c) 2026 DaPigs`, [MIT License](./LICENSE)).
+- **Google Gemini Enterprise** — AI Engineering & Implementation (authored **100% of the codebase edits**, including the Gemini Enterprise Shadow-DOM adapter, 4-state HUD & tool call inspector, `v4` zero-freeze long-chat stream engine, `local-mcp-gateway`, one-click runtime installer, and project documentation).
+
+### Upstream Open-Source Projects & Licenses
+- **[MCP SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant) (`MIT License`)** — Created by **Saurabh Patel** (`Copyright (c) 2025 Saurabh Patel`; see [`./MCP-SuperAssistant/LICENSE`](./MCP-SuperAssistant/LICENSE) and [`./MCP-SuperAssistant/dist/THIRD_PARTY_NOTICES.txt`](./MCP-SuperAssistant/dist/THIRD_PARTY_NOTICES.txt)).
+  - **Modification Notice:** `./MCP-SuperAssistant/` (and its pre-built `./MCP-SuperAssistant/dist/` bundle) is an **unofficial customized fork (`v0.7.3`)** modified specifically for Google Gemini Enterprise. Please do **not** report issues or bugs from this fork on the upstream `srbhptl39/MCP-SuperAssistant` repository.
+- **[PC-Control](https://github.com/VortexJer/PC-Control) (`MIT License`)** — Created by **VortexJer & PC-Control contributors** (`Copyright (c) 2026 PC-Control contributors`; see [`./MCP-Servers/PC-Control/LICENSE`](./MCP-Servers/PC-Control/LICENSE)). Bundled **unmodified** in `./MCP-Servers/PC-Control/`.
+- **Independent Downstream MCP Servers & SDKs (Unmodified, Installed via `setup-mcp.cmd`):**
+  - **[Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP)** (`@wonderwhy-er/desktop-commander`) by **Eduard Ruzga / Desktop Commander SIA** — `MIT License`.
+  - **[Agent360 Browser MCP](https://github.com/Agent360dk/browser-mcp)** (`@agent360/browser-mcp` & companion Chrome Web Store extension) by **Agent360 Group ApS / Gustav Louv** — `MIT License`.
+  - **[Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk)** (`mcp`) by **Anthropic, PBC & MCP contributors** — `MIT License`.
+  - *Note:* These downstream packages are fetched dynamically via `npm` and `pip` into the git-ignored `.mcp-runtime/` folder during local setup and are not redistributed in this repository. All third-party product names, logos, and trademarks remain the property of their respective owners.
+
+### Repository License Scope
+The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in this repository (`./local-mcp-gateway/`, `./setup-mcp.cmd`, and the Gemini Enterprise extension patches), while bundled third-party directories (`./MCP-SuperAssistant/` and `./MCP-Servers/PC-Control/`) retain their respective upstream MIT copyrights and licenses.
+
+---
+
 ## 1. Functionalities & Included MCP Servers
 
 ### Key Extension & Bridge Features

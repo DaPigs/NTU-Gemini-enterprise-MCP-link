@@ -19,3 +19,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+Repository License Scope & Bundled Third-Party Software Notices
+--------------------------------------------------------------------------------
+The MIT License above applies to the original code and documentation created for
+this repository (including `./local-mcp-gateway/`, `./setup-mcp.cmd`, and the
+Google Gemini Enterprise adapter, HUD, and streaming performance modifications
+applied inside `./MCP-SuperAssistant/`).
+
+Bundled third-party directories included in this repository retain their
+respective upstream copyrights and MIT licenses:
+
+- `./MCP-SuperAssistant/` (Modified Fork of srbhptl39/MCP-SuperAssistant):
+  Copyright (c) 2025 Saurabh Patel — MIT License
+  See `./MCP-SuperAssistant/LICENSE` and
+  `./MCP-SuperAssistant/dist/THIRD_PARTY_NOTICES.txt`.
+
+- `./MCP-Servers/PC-Control/` (Bundled Unmodified from VortexJer/PC-Control):
+  Copyright (c) 2026 PC-Control contributors — MIT License
+  See `./MCP-Servers/PC-Control/LICENSE`.
