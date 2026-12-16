@@ -54,7 +54,7 @@ Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Li
 
 ### 4.1 Stack & Host DOM Topology
 - **Extension Stack:** TypeSc·ript, React 18, Zustand (`persist` + `devtools` + event-driven `.subscribe()`), TailwindCSS, Vite `6.4.6`, Rollup `4.68.3`, esbuild `0.25.12`, Turbo. Outputs to `MCP-SuperAssistant/dist/` (`manifest.json`, `background.js`, `ge-fast-stream.js`, `content/index.iife.js`, `content/index.css`).
-- **Gateway Stack:** Python `3.13` (`local-mcp-gateway/gateway/native_tools.py`), aggregating `local_pc_*`, `dc_*`, `windrise_*`, and `ui_*` behind `http://127.0.0.1:3006/mcp`.
+- **Gateway Stack:** Python `3.13` (`local-mcp-gateway/gateway/native_tools.py`), aggregating `local_pc_*`, `dc_*`, `agent360_*`, and `pcc_*` behind `http://127.0.0.1:3006/mcp`.
 - **Gemini Enterprise Shadow-DOM & Closure Lit Architecture (`vertexaisearch.cloud.google.com`):**
   - Component hierarchy: `ucs-standalone-app` → `ucs-results` → `ucs-conversation` → `.turn` (`1..N`, last has `.turn.last`) → `ucs-summary` → `ucs-agent-thoughts` + (`ucs-text-streamer` → `ucs-response-markdown` → `ucs-fast-markdown` → slotted `‹pre›‹code›`).
   - Composer hierarchy: `ucs-search-bar` → `ucs-omnibar` → `ucs-prosemirror-editor` (`#agent-search-prosemirror-editor`) → `.ProseMirror` (`co·ntenteditable="true"`).

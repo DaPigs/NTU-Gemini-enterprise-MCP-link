@@ -14,6 +14,7 @@ import logging
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from starlette.applications import Starlette
@@ -261,6 +262,75 @@ def _install_benign_proactor_reset_filter(loop: asyncio.AbstractEventLoop) -> No
     loop.set_exception_handler(_custom_exception_handler)
 
 
+def _format_backtick_list(items: List[str]) -> str:
+    quoted = [f"`{item}`" for item in items if item]
+    if not quoted:
+        return "`local_pc_*`"
+    if len(quoted) == 1:
+        (only,) = quoted
+        return only
+    if len(quoted) == 2:
+        first, second = quoted
+        return f"{first} and {second}"
+    return ", ".join(quoted[:-1]) + f", and {quoted[-1]}"
+
+
+def _build_bridge_config_payload(cfg: GatewayConfig) -> Dict[str, Any]:
+    """Read hot-reloadable prompt templates from disk and inject active config prefixes."""
+    gw_dir = Path(__file__).resolve().parent
+    bridge_md_path = gw_dir / "bridge_prompt.md"
+    recovery_md_path = gw_dir / "filter_recovery_prompt.md"
+
+    active_prefixes = ["local_pc_*"] + [
+        f"{spec.prefix}*"
+        for spec in cfg.downstream_specs
+        if spec.enabled and spec.prefix
+    ]
+    ui_prefixes = [
+        f"{spec.prefix}*"
+        for spec in cfg.downstream_specs
+        if spec.enabled and spec.mutates_ui and spec.prefix
+    ]
+
+    active_inline = _format_backtick_list(active_prefixes)
+    ui_actions_clause = (
+        ", or " + " / ".join(f"`{p}`" for p in ui_prefixes) + " actions"
+        if ui_prefixes
+        else ""
+    )
+
+    bridge_template = (
+        bridge_md_path.read_text(encoding="utf-8").rstrip("\n")
+        if bridge_md_path.is_file()
+        else ""
+    )
+    if bridge_template:
+        bridge_template = (
+            bridge_template
+            .replace("{{ACTIVE_PREFIXES_INLINE}}", active_inline)
+            .replace("{{UI_ACTIONS_CLAUSE}}", ui_actions_clause)
+        )
+
+    recovery_template = (
+        recovery_md_path.read_text(encoding="utf-8").rstrip("\n")
+        if recovery_md_path.is_file()
+        else ""
+    )
+
+    return {
+        "status": "ok",
+        "version": 1,
+        "activePrefixes": active_prefixes,
+        "uiPrefixes": ui_prefixes,
+        "disconnectedBanner": (
+            f"# No tools available\n\n"
+            f"Connect to the Local MCP Gateway to load {active_inline} tools."
+        ),
+        "bridgePromptTemplate": bridge_template,
+        "violationRecoveryTemplate": recovery_template,
+    }
+
+
 def create_app(config: Optional[GatewayConfig] = None) -> Starlette:
     cfg = config or load_gateway_config()
     hub = GatewayHub(cfg)
@@ -293,6 +363,7 @@ def create_app(config: Optional[GatewayConfig] = None) -> Starlette:
                 "endpoints": {
                     "streamable_http": f"http://localhost:{cfg.port}/mcp",
                     "sse": f"http://localhost:{cfg.port}/sse",
+                    "bridge_config": f"http://localhost:{cfg.port}/bridge-config",
                 },
                 "total_tools": len(tools),
                 "native_tools": len(hub.native.get_tool_definitions()),
@@ -435,9 +506,16 @@ def create_app(config: Optional[GatewayConfig] = None) -> Starlette:
         )
     ]
 
+    async def bridge_config_endpoint(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_pna_headers())
+        payload = _build_bridge_config_payload(cfg)
+        return JSONResponse(payload, headers=_pna_headers())
+
     routes = [
         Route("/", endpoint=health_endpoint, methods=["GET", "OPTIONS"]),
         Route("/health", endpoint=health_endpoint, methods=["GET", "OPTIONS"]),
+        Route("/bridge-config", endpoint=bridge_config_endpoint, methods=["GET", "OPTIONS"]),
         Route("/mcp", endpoint=mcp_streamable_http, methods=["GET", "POST", "DELETE", "OPTIONS"]),
         Route("/sse", endpoint=sse_connect, methods=["GET", "OPTIONS"]),
         Route("/message", endpoint=sse_message, methods=["POST", "OPTIONS"]),

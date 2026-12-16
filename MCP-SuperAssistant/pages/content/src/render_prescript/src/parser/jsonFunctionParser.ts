@@ -56,7 +56,8 @@ const parseJSONLine = (line: string): JSONFunctionLine | null => {
     const parsed = JSON.parse(cleaned);
 
     // Validate it's a function call line
-    if (!parsed.type || typeof parsed.type !== 'string') {
+    const VALID_JSON_CALL_TYPES = new Set(['function_call_start', 'description', 'parameter', 'function_call_end']);
+    if (!parsed.type || typeof parsed.type !== 'string' || !VALID_JSON_CALL_TYPES.has(parsed.type)) {
       return null;
     }
 
@@ -371,7 +372,8 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   // Priority 4: Use raw textContent but extract JSON objects directly (only if it might contain a type field)
   if (!content) {
     const rawContent = block.textContent?.trim() || '';
-    if (rawContent.includes('type') || rawContent.includes('TYPE')) {
+    const xmlHeadRe = /^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i;
+    if (!xmlHeadRe.test(rawContent) && (rawContent.includes('type') || rawContent.includes('TYPE'))) {
       // Use extractJSONObjects to get clean JSON from potentially polluted content
       const jsonObjects = extractJSONObjects(rawContent);
       if (jsonObjects.length > 0) {
@@ -399,6 +401,9 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   };
 
   // Fast O(1) Bailout: JSON function calls always include a "type" key
+  if (/^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i.test(content)) {
+    return result;
+  }
   if (!content.includes('type') && !content.includes('TYPE')) {
     return result;
   }

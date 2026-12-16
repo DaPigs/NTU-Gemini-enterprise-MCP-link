@@ -996,6 +996,64 @@ async function handleMcpMessage(
         break;
       }
 
+      case 'mcp:get-bridge-config': {
+        const stored = await chrome.storage.local.get<{ mcpServerUrl?: string }>(['mcpServerUrl']);
+        const defaultUrl = connectionType === 'websocket' ? DEFAULT_WEBSOCKET_URL : DEFAULT_SSE_URL;
+        const rawUri =
+          (payload && typeof payload.uri === 'string' && payload.uri.trim()) ||
+          stored.mcpServerUrl ||
+          defaultUrl;
+        let bridgeUrl = 'http://127.0.0.1:3006/bridge-config';
+        try {
+          const parsed = new URL(rawUri);
+          const httpProto =
+            parsed.protocol === 'wss:'
+              ? 'https:'
+              : parsed.protocol === 'ws:'
+                ? 'http:'
+                : parsed.protocol;
+          bridgeUrl = `${httpProto}//${parsed.host}/bridge-config`;
+        } catch {
+          // Keep default localhost gateway URL
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        try {
+          const res = await fetch(bridgeUrl, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const isValid = Boolean(data && data.status === 'ok' && data.bridgePromptTemplate);
+            result = {
+              ok: isValid,
+              config: isValid ? data : null,
+              bridgeUrl,
+            };
+          } else {
+            result = {
+              ok: false,
+              config: null,
+              status: res.status,
+              bridgeUrl,
+            };
+          }
+        } catch (err) {
+          result = {
+            ok: false,
+            config: null,
+            error: err instanceof Error ? err.message : String(err),
+            bridgeUrl,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+        break;
+      }
+
       case 'mcp:update-server-config': {
         const { config } = payload;
         if (!config || typeof config.uri !== 'string') {

@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { generateInstructions } from './instructionGenerator';
 import { generateInstructionsJson } from './instructionGeneratorJson';
 import { generateInstructionsCompact } from './instructionGeneratorCompact';
-import { isGeminiEnterpriseHost } from './website_specific_instruction/gemini_enterprise';
+import { isGeminiEnterpriseHost, onBridgeConfigUpdated } from './website_specific_instruction/gemini_enterprise';
 import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
 import { cn } from '@src/lib/utils';
@@ -245,6 +245,25 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     });
 
     return unsubscribe;
+  }, [tools.length, generateCurrentInstructions, isEditing, hasManualOverride]);
+
+  // Refresh instructions when Local MCP Gateway bridge_prompt.md updates on Connect/Reconnect
+  useEffect(() => {
+    if (!isGeminiEnterpriseHost()) return;
+    return onBridgeConfigUpdated(() => {
+      if (isEditing || hasManualOverride || tools.length === 0) {
+        return;
+      }
+      const nextText = generateCurrentInstructions();
+      setInstructions(prev => {
+        if (prev !== nextText) {
+          logMessage('[InstructionManager] Gateway bridge prompt config updated, refreshing instructions');
+          instructionsState.setInstructions(nextText);
+          return nextText;
+        }
+        return prev;
+      });
+    });
   }, [tools.length, generateCurrentInstructions, isEditing, hasManualOverride]);
 
   // Update global state when local state changes - separate effect for reliability

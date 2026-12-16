@@ -21,6 +21,7 @@ class DownstreamServerSpec:
     args: List[str] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
     enabled: bool = True
+    mutates_ui: bool = False
     startup_timeout_s: float = 20.0
     call_timeout_s: float = 24.0
 
@@ -147,7 +148,7 @@ def load_gateway_config() -> GatewayConfig:
         specs.append(
             DownstreamServerSpec(
                 key="browser_mcp",
-                prefix="windrise_",
+                prefix="agent360_",
                 command=node_exe,
                 args=[str(bm_bin)],
                 env={},
@@ -171,7 +172,7 @@ def load_gateway_config() -> GatewayConfig:
     specs.append(
         DownstreamServerSpec(
             key="pc_control",
-            prefix="ui_",
+            prefix="pcc_",
             command=pc_cmd,
             args=pc_args,
             env={
@@ -180,6 +181,7 @@ def load_gateway_config() -> GatewayConfig:
                 "PYTHONUTF8": "1",
             },
             enabled=os.environ.get("ENABLE_PC_CONTROL", "1") != "0",
+            mutates_ui=True,
             startup_timeout_s=25.0,
             call_timeout_s=24.0,
         )

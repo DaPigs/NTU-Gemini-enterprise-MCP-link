@@ -456,7 +456,10 @@ export class AutomationService {
 
     const check = () => {
       const running = !!querySelectorDeep('.function-block.exec-running');
-      const pending = ((window as any).__mcpExecPending || 0) > 0;
+      const pending =
+        ((window as any).__mcpExecPending || 0) > 0 ||
+        ((window as any).__mcpAutoExecScheduled || 0) > 0 ||
+        Boolean((window as any).__mcpDeferredToolCallPending);
       const inserting = this.pendingInserts > 0;
       const streaming = !!querySelectorDeep('.function-block.function-loading') || !!(window as any).mcpAdapter?.isGenerating?.();
 

@@ -5,7 +5,10 @@ import { GeminiEnterpriseHud } from './gemini-enterprise-hud';
 import { useUIStore } from '../../stores/ui.store';
 import { useToolStore } from '../../stores/tool.store';
 import { instructionsState } from '../../components/sidebar/Instructions/InstructionManager';
-import { generateGeminiEnterpriseInstructions } from '../../components/sidebar/Instructions/website_specific_instruction/gemini_enterprise';
+import {
+  generateGeminiEnterpriseInstructions,
+  onBridgeConfigUpdated,
+} from '../../components/sidebar/Instructions/website_specific_instruction/gemini_enterprise';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('GeminiEnterpriseAdapter');
@@ -46,6 +49,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
   private injectionInterval: ReturnType<typeof setInterval> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private hud: GeminiEnterpriseHud | null = null;
+  private unsubscribeBridgeConfig: (() => void) | null = null;
   private cachedSearchBar: HTMLElement | null = null;
   private cachedEditor: HTMLElement | null = null;
   private lastGeneratingCheckAt = 0;
@@ -96,6 +100,11 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     window.addEventListener('keydown', this.boundTurnOneKeydown, true);
     window.addEventListener('click', this.boundTurnOneClick, true);
 
+    this.unsubscribeBridgeConfig?.();
+    this.unsubscribeBridgeConfig = onBridgeConfigUpdated(() => {
+      this.refreshCachedGlobalInstructions();
+    });
+
     if (!this.hud) {
       this.hud = new GeminiEnterpriseHud({
         isAutoLoopEnabled: () => {
@@ -134,6 +143,9 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     window.removeEventListener('keydown', this.boundTurnOneKeydown, true);
     window.removeEventListener('click', this.boundTurnOneClick, true);
 
+    this.unsubscribeBridgeConfig?.();
+    this.unsubscribeBridgeConfig = null;
+
     this.hud?.stop();
     this.removeMCPPopover();
     inputChips.teardown();
@@ -156,6 +168,9 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     }
     window.removeEventListener('keydown', this.boundTurnOneKeydown, true);
     window.removeEventListener('click', this.boundTurnOneClick, true);
+
+    this.unsubscribeBridgeConfig?.();
+    this.unsubscribeBridgeConfig = null;
 
     this.hud?.stop();
     this.removeMCPPopover();
@@ -601,11 +616,7 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
     return true;
   }
 
-  private resolveBridgeInstructions(): string {
-    const fromGlobalState = (instructionsState.instructions || '').trim();
-    if (fromGlobalState) return fromGlobalState;
-
-    // Fallback when Sidebar InstructionManager has not mounted yet on a brand-new tab
+  private buildFreshBridgeInstructions(): string {
     const toolStore = useToolStore.getState();
     const uiStore = useUIStore.getState();
     const enabledTools = toolStore.availableTools
@@ -624,6 +635,26 @@ export class GeminiEnterpriseAdapter extends BaseAdapterPlugin {
       uiStore.preferences?.customInstructionsEnabled,
       mode,
     );
+  }
+
+  private refreshCachedGlobalInstructions(): void {
+    const current = (instructionsState.instructions || '').trim();
+    if (!current) return;
+    if (!current.startsWith('[LOCAL MCP MODE') && !current.startsWith('# No tools available')) {
+      return;
+    }
+    const fresh = this.buildFreshBridgeInstructions();
+    if (fresh && fresh !== current) {
+      instructionsState.setInstructions(fresh);
+    }
+  }
+
+  private resolveBridgeInstructions(): string {
+    const fromGlobalState = (instructionsState.instructions || '').trim();
+    if (fromGlobalState) return fromGlobalState;
+
+    // Fallback when Sidebar InstructionManager has not mounted yet on a brand-new tab
+    return this.buildFreshBridgeInstructions();
   }
 
   private shouldInterceptTurnOneSubmission(editor: HTMLElement | null): boolean {

@@ -73,6 +73,106 @@ function renderToolCatalog(
   return blocks.join('\n\n');
 }
 
+export interface GatewayBridgeConfig {
+  status?: string;
+  version?: number;
+  activePrefixes?: string[];
+  uiPrefixes?: string[];
+  disconnectedBanner?: string;
+  bridgePromptTemplate?: string;
+  violationRecoveryTemplate?: string;
+}
+
+let cachedBridgeConfig: GatewayBridgeConfig | null = null;
+const bridgeConfigListeners = new Set<() => void>();
+
+export function getGatewayBridgeConfig(): GatewayBridgeConfig | null {
+  return cachedBridgeConfig;
+}
+
+export function applyGatewayBridgeConfig(config: GatewayBridgeConfig | null): void {
+  const prevPrompt = cachedBridgeConfig?.bridgePromptTemplate ?? null;
+  const prevRecovery = cachedBridgeConfig?.violationRecoveryTemplate ?? null;
+  const prevBanner = cachedBridgeConfig?.disconnectedBanner ?? null;
+
+  cachedBridgeConfig = config && config.bridgePromptTemplate ? config : null;
+
+  const nextPrompt = cachedBridgeConfig?.bridgePromptTemplate ?? null;
+  const nextRecovery = cachedBridgeConfig?.violationRecoveryTemplate ?? null;
+  const nextBanner = cachedBridgeConfig?.disconnectedBanner ?? null;
+
+  if (prevPrompt !== nextPrompt || prevRecovery !== nextRecovery || prevBanner !== nextBanner) {
+    bridgeConfigListeners.forEach(listener => {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors
+      }
+    });
+  }
+}
+
+export function onBridgeConfigUpdated(listener: () => void): () => void {
+  bridgeConfigListeners.add(listener);
+  return () => {
+    bridgeConfigListeners.delete(listener);
+  };
+}
+
+export function formatGatewayViolationRecoveryPrompt(attempt: number, maxRetries: number): string | null {
+  const tpl = cachedBridgeConfig?.violationRecoveryTemplate;
+  if (!tpl) return null;
+  return tpl
+    .split('{{ATTEMPT}}')
+    .join(String(attempt))
+    .split('{{MAX_RETRIES}}')
+    .join(String(maxRetries));
+}
+
+function formatBacktickList(items: string[]): string {
+  const quoted = items.filter(Boolean).map(item => `\`${item}\``);
+  if (quoted.length === 0) return '`local_pc_*`';
+  if (quoted.length === 1) {
+    const [only] = quoted;
+    return only;
+  }
+  if (quoted.length === 2) {
+    const [first, second] = quoted;
+    return `${first} and ${second}`;
+  }
+  const head = quoted.slice(0, -1).join(', ');
+  const [last] = quoted.slice(-1);
+  return `${head}, and ${last}`;
+}
+
+function deriveToolPrefixes(tools: GeminiEnterpriseToolDef[]): { activeInline: string; uiActionsClause: string } {
+  const seen: string[] = [];
+  for (const tool of tools) {
+    const name = tool?.name || '';
+    if (!name) continue;
+    let prefix = '';
+    if (name.startsWith('local_pc_')) {
+      prefix = 'local_pc_*';
+    } else {
+      const idx = name.indexOf('_');
+      if (idx > 0) {
+        prefix = `${name.slice(0, idx)}_*`;
+      }
+    }
+    if (prefix && !seen.includes(prefix)) {
+      seen.push(prefix);
+    }
+  }
+  const prefixes = seen.length > 0 ? seen : ['local_pc_*', 'dc_*', 'agent360_*', 'pcc_*'];
+  const uiPrefixes = prefixes.filter(p => p === 'pcc_*' || p === 'ui_*');
+  const uiActionsClause =
+    uiPrefixes.length > 0 ? `, or ${uiPrefixes.map(p => `\`${p}\``).join(' / ')} actions` : '';
+  return {
+    activeInline: formatBacktickList(prefixes),
+    uiActionsClause,
+  };
+}
+
 export function generateGeminiEnterpriseInstructions(
   tools: GeminiEnterpriseToolDef[],
   customInstructions?: string,
@@ -80,7 +180,10 @@ export function generateGeminiEnterpriseInstructions(
   mode: 'full' | 'compact' = 'full',
 ): string {
   if (!tools || tools.length === 0) {
-    return '# No tools available\n\nConnect to the Local MCP Gateway to load `local_pc_*`, `dc_*`, `windrise_*`, and `ui_*` tools.';
+    if (cachedBridgeConfig?.disconnectedBanner) {
+      return cachedBridgeConfig.disconnectedBanner;
+    }
+    return '# No tools available\n\nConnect to the Local MCP Gateway to load `local_pc_*`, `dc_*`, `agent360_*`, and `pcc_*` tools.';
   }
 
   const toolSection = renderToolCatalog(tools, mode);
@@ -92,24 +195,47 @@ export function generateGeminiEnterpriseInstructions(
   const cdataTagDoc = `${CDATA_OPEN}...${CDATA_CLOSE}`;
   const cdataSplitDoc = ']]' + CDATA_CLOSE + CDATA_OPEN + '>';
 
+  const { activeInline, uiActionsClause } = deriveToolPrefixes(tools);
+
+  if (cachedBridgeConfig?.bridgePromptTemplate) {
+    let rendered = cachedBridgeConfig.bridgePromptTemplate
+      .split('{{ACTIVE_PREFIXES_INLINE}}')
+      .join(activeInline)
+      .split('{{UI_ACTIONS_CLAUSE}}')
+      .join(uiActionsClause);
+    if (rendered.includes('{{TOOL_CATALOG}}')) {
+      rendered = rendered.split('{{TOOL_CATALOG}}').join(toolSection);
+    } else {
+      rendered = `${rendered}\n\n${toolSection}`;
+    }
+    if (rendered.includes('{{CUSTOM_INSTRUCTIONS}}')) {
+      rendered = rendered.split('{{CUSTOM_INSTRUCTIONS}}').join(customBlock);
+    } else if (customBlock) {
+      rendered = `${rendered}${customBlock}`;
+    }
+    return rendered;
+  }
+
   return `[LOCAL MCP MODE v2 — ACTIVE WORKSTATION BRIDGE]
 > **PROMPT LAYOUT NOTE:** This bridge specification is appended **BELOW** the user's message (after the \`---\` divider). Read and fulfill the **user's request located ABOVE** this section using the local workstation tools and rules below.
 
 You are connected to the user's Windows workstation in real time through the MCP SuperAssistant browser bridge and Local MCP Gateway. Follow these 7 hard execution rules on every turn:
 
 1. **Local Disk Paths Are Real (NOT Missing Chat Attachments):**
-   - Project-relative paths (e.g. \`./...\`, \`MCP-SuperAssistant/...\`) and local workstation paths refer to live files and folders on the user's machine accessible via Gateway tools (\`local_pc_*\`, \`dc_*\`, \`windrise_*\`, and \`ui_*\`).
+   - Project-relative paths (e.g. \`./...\`, \`MCP-SuperAssistant/...\`) and local workstation paths refer to live files and folders on the user's machine accessible via Gateway tools (${activeInline}).
    - NEVER claim a local file is "not uploaded" or ask the user to upload it via the paperclip button. Inspect it directly with \`local_pc_read_file\`, \`local_pc_list_directory\`, or \`local_pc_codemode_execute\`.
 
 2. **Do NOT Invoke Cloud Sandbox or Cloud Connectors for Local Tasks:**
    - NEVER call the cloud Python code interpreter, cloud Google Search, OneDrive/Drive search, or cloud doc/canvas generators to inspect, edit, or simulate local workstation files unless the user explicitly asks for a cloud search or cloud connector action.
+
+   - **Citation-Bracket Protection (CRITICAL):** Gemini Enterprise's server-side saved-memory citation processor strips literal positive-integer brackets (e.g. \`arr\` followed by bracketed \`1\`..\`9\`) out of streamed tool calls while leaving \`[0]\` intact. Inside tool arguments/code, NEVER write raw positive-integer bracket indexing — always use destructuring (\`first, second = items\` / \`const [, second] = items\`), \`.at(1)\`, or parenthesized indices (\`items[(1)]\`).
 
 3. **Act Directly & Verify Symbols Before Editing:**
    - When a file path, export name, command, window, or browser state can be inspected with a local read/list/status tool, inspect first instead of guessing imports/exports or asking the user.
 
 4. **Sequential Write-Before-Execute Guard & Safe Multi-Call Batching:**
    - Multiple independent read-only calls OR multiple \`local_pc_edit_block\` edits CAN be batched as separate \`${INV_OPEN} ... call_id="1..N">\` blocks inside one \`${FC_OPEN}\` block.
-   - NEVER batch \`local_pc_start_process\`, \`local_pc_codemode_execute\`, or \`ui_*\` actions in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`: emit ONLY the file edit(s) first, wait for \`${FRES_TAG}\`, and run build/test/UI actions on the NEXT turn.
+   - NEVER batch \`local_pc_start_process\`, \`local_pc_codemode_execute\`${uiActionsClause} in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`: emit ONLY the file edit(s) first, wait for \`${FRES_TAG}\`, and run build/test/UI actions on the NEXT turn.
 
 5. **Mandatory \`${cdataTagDoc}\` Wrapping, Bracket Safety & Input-Filter Hygiene:**
    - Wrap ANY \`${PRM_OPEN}>\` value containing \`<\`, \`>\`, \`&\`, quotes, backslashes, multi-line code, shell pipelines (\`&&\`, \`|\`), or XML/HTML tags inside \`${cdataTagDoc}\`.

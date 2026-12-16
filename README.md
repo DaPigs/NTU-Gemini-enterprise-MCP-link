@@ -42,8 +42,8 @@ All four tool suites are aggregated behind a single local Streamable HTTP / SSE 
 |---|---|---|
 | `local_pc_*` | **Native Gateway Tools** (`local-mcp-gateway`) | Atomic UTF-8 file read/write, surgical `local_pc_edit_block` (with fuzzy closest-match hints), Excel (`.xlsx`) & Word (`.docx`) editing, non-blocking PowerShell processes, and persistent `.mcp-runtime/scratch/` Python `codemode` execution. |
 | `dc_*` | **Desktop Commander** (`@wonderwhy-er/desktop-commander`) | Streaming file/text search, directory & file metadata, PDF creation, and interactive REPL/terminal session management. |
-| `windrise_*` | **Browser MCP** (`@agent360/browser-mcp`) | Chrome tab automation: navigate, click, fill forms, scroll virtualized lists, take screenshots, read console/network logs, and run page JavaScript. |
-| `ui_*` | **PC-Control** (`./MCP-Servers/PC-Control`) | Low-overhead Windows UI Automation: inspect open windows, read UI trees / WinRT OCR, and click/type/scroll apps without stealing window focus. |
+| `agent360_*` | **Browser MCP** (`@agent360/browser-mcp`) | Chrome tab automation: navigate, click, fill forms, scroll virtualized lists, take screenshots, read console/network logs, and run page JavaScript. |
+| `pcc_*` | **PC-Control** (`./MCP-Servers/PC-Control`) | Low-overhead Windows UI Automation: inspect open windows, read UI trees / WinRT OCR, and click/type/scroll apps without stealing window focus. |
 
 ---
 
@@ -57,15 +57,15 @@ All four tool suites are aggregated behind a single local Streamable HTTP / SSE 
 ### Step 1 — Run the One-Click Runtime & MCP Server Installer
 1. Clone or download this repository to any folder on your PC.
 2. Double-click **`setup-mcp.cmd`** in the project root *(or run `.\setup-mcp.cmd` in PowerShell / Command Prompt)*.
-   - Creates `.mcp-runtime/venv` and installs the Gateway packages + bundled `PC-Control` (`ui_*`).
-   - Installs `@wonderwhy-er/desktop-commander` (`dc_*`) and `@agent360/browser-mcp` (`windrise_*`) into `.mcp-runtime/npm`.
+   - Creates `.mcp-runtime/venv` and installs the Gateway packages + bundled `PC-Control` (`pcc_*`).
+   - Installs `@wonderwhy-er/desktop-commander` (`dc_*`) and `@agent360/browser-mcp` (`agent360_*`) into `.mcp-runtime/npm`.
    - Generates `.mcp-runtime/runtime-manifest.json` using portable relative paths and verifies all downstream servers.
 
 ### Step 2 — Add the Extension(s) to Chrome
 1. Open Chrome and navigate to `chrome://extensions`.
 2. Enable **Developer mode** (toggle in the top-right corner).
 3. Click **Load unpacked** and select the **`MCP-SuperAssistant\dist`** folder inside this repository *(no build step needed)*.
-4. *(Optional — required only for `windrise_*` browser automation tools):* Install the companion **[Agent360 Browser MCP](https://chromewebstore.google.com/detail/agent360-browser-mcp/jdehgalffmffhfhmmhaokfbfnafnmgcl)** extension from the Chrome Web Store.
+4. *(Optional — required only for `agent360_*` browser automation tools):* Install the companion **[Agent360 Browser MCP](https://chromewebstore.google.com/detail/agent360-browser-mcp/jdehgalffmffhfhmmhaokfbfnafnmgcl)** extension from the Chrome Web Store.
 
 ### Step 3 — Start the Local Gateway & Connect
 1. Double-click **`local-mcp-gateway\start-gateway.cmd`** *(keep this terminal window open while using local tools)*.

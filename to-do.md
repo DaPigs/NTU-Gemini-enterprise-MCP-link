@@ -1,5 +1,5 @@
 # Project To-Do List (Gemini Enterprise + MCP SuperAssistant)
-Updated: 2026-12-11 | Companion to `about.md`
+Updated: 2026-12-17 | Companion to `about.md`
 
 > Note for AI Maintainers: See `about.md` for architecture, file lookup guide, and build/validator guardrails.
 
@@ -40,6 +40,15 @@ Updated: 2026-12-11 | Companion to `about.md`
 - [x] **Bug I (Fixed 2026-12-10) — Multi-Invoke XML Tool Calls Dropped Calls #2..N & Overwrote Parameters**
   - **Done (2026-12-10):** Added CDATA-aware `splitXMLFunctionSegments()` + `analyzeXMLSegment()` in `parser/functionParser.ts`, enabled multi-card XML rendering + parameter isolation in `renderer/functionBlock.ts` & `components.ts`, added `pendingInserts` coalesced auto-submit gating in `services/automation.service.ts`, and rendered all coalesced `function_result` blocks in `renderer/functionResult.ts` (live-verified in manual and full-auto modes).
 
+- [x] **Bug J (Fixed 2026-12-17) — Server-Side Citation-Bracket Stripping Corrupts Positive Integer Array Indices Inside Tool Calls**
+  - **Done (2026-12-17):** Verified that Gemini Enterprise's server-side saved-memory citation processor strips literal positive-integer brackets matching active memory source IDs out of streamed tool blocks while leaving `[0]` intact. Added explicit Citation-Bracket Protection rules in `local-mcp-gateway/gateway/bridge_prompt.md` and `gemini_enterprise.ts` instructing the model to use destructuring, `.at(1)`, or parenthesized indices (`items[(1)]`).
+
+- [x] **Bug K (Fixed 2026-12-17) — Multi-Call Batch Premature Auto-Submit & Cross-Turn Queue Leakage (`>12` Calls)**
+  - **Done (2026-12-17):** Fixed `scheduleCoalescedSubmit()` in `MCP-SuperAssistant/pages/content/src/services/automation.service.ts` to check `window.__mcpAutoExecScheduled > 0` and `window.__mcpDeferredToolCallPending` alongside `window.__mcpExecPending > 0`, closing the `autoExecuteDelay + 500ms` handoff window where tail-end calls could be split into the next turn.
+
+- [x] **Bug L (Fixed 2026-12-17) — XML Tool Calls Containing `"type"` Inside CDATA Misclassified as JSONL & Drop All Parameters**
+  - **Done (2026-12-17):** Fixed XML-vs-JSON format detection across `jsonFunctionParser.ts` (`parseJSONLine` strict `VALID_JSON_CALL_TYPES` check + XML head bailout in `containsJSONFunctionCalls`), `parameterParser.ts` (`isJSONFormat`), `components.ts`, and `streamObserver.ts` so XML tool blocks containing JSON Schema literals (`"type": ...`) inside CDATA never route into the JSONL parser or drop parameters.
+
 ---
 
 ## 2. Performance Optimizations & Architecture Questions
@@ -62,3 +71,9 @@ Updated: 2026-12-11 | Companion to `about.md`
 
 - [x] **Optimization 4 — Increase File-Read / Tool-Result Max Length Safely**
   - **Done (2026-12-10):** Raised single global cap from `12 KB` (`12,288` bytes) to **`512 KB` (`524,288` bytes)** (`128 KB` head + `384 KB` tail, optional `MCP_MAX_OUTPUT_BYTES` env override) in `local-mcp-gateway/gateway/config.py` and `middleware.py`, kept inline-only, raised `local_pc_read_file` default `length` to **`10,000` lines**, and added whole-line byte-budget pagination in `native_tools.py` (restart Local MCP Gateway to pick up changes).
+
+- [x] **Optimization 6 (Done 2026-12-17) — Hot-Reloadable Gateway Prompt Templates (`GET /bridge-config`)**
+  - **Done (2026-12-17):** Extracted bridge and filter-recovery instructions into live disk-backed Markdown templates (`local-mcp-gateway/gateway/bridge_prompt.md` and `filter_recovery_prompt.md`) served via `GET /bridge-config` (`server.py`) and fetched through the MV3 background service worker (`mcp:get-bridge-config` in `background/index.ts` -> `core/mcp-client.ts`) on connect/reconnect, bypassing host-page CSP/PNA restrictions and eliminating extension rebuilds when tuning prompt rules.
+
+- [x] **Optimization 7 (Done 2026-12-17) — Tool-Call Ergonomics, WAF-Safe Reads, Trailing-Whitespace `edit_block`, Isolated Codemode & Process Wait/Alias Improvements**
+  - **Done (2026-12-17):** Upgraded `local-mcp-gateway/gateway/native_tools.py` and `start-gateway.cmd` with: (a) `sanitize_triggers=True` on `local_pc_read_file` to neutralize platform input-filter trigger words without stripping code punctuation/operators; (b) unambiguous per-line trailing-whitespace fallback in `local_pc_edit_block`; (c) standalone `# mcp-scratch-prelude` imports, `isolated=True` fresh child-process execution, and automatic Windows `Git\bin` `PATH` propagation in `local_pc_codemode_execute`; and (d) `23.5s` default long-poll wait plus `timeout_ms`/`wait_ms`/`timeout_s` parameter aliases across `local_pc_start_process`, `local_pc_read_process`, and `local_pc_codemode_execute`.

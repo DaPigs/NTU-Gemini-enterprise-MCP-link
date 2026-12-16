@@ -87,10 +87,12 @@ export const streamingContentLengths = new Map<string, number>();
 /**
  * Detect if content is JSON format
  */
+const XML_TOOL_HEAD_RE = /^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i;
+
 const isJSONFormat = (content: string): boolean => {
   const trimmed = content.trim();
-  return trimmed.includes('"type"') &&
-         (trimmed.includes('function_call_start') || trimmed.includes('parameter'));
+  if (!trimmed || XML_TOOL_HEAD_RE.test(trimmed)) return false;
+  return trimmed.includes('"type"') && trimmed.includes('function_call_start');
 };
 
 /**

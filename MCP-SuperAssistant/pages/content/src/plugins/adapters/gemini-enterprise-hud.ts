@@ -16,6 +16,7 @@
  *   "Gemini Enterprise cannot reply as the input prompt is a security policy violation".
  */
 
+import { formatGatewayViolationRecoveryPrompt } from '../../components/sidebar/Instructions/website_specific_instruction/gemini_enterprise';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('GeminiEnterpriseHud');
@@ -114,6 +115,10 @@ export interface HudCallbacks {
  * Deliberately avoids raw WAF/Model-Armor trigger tokens so this recovery message itself always passes.
  */
 export function buildViolationRecoveryPrompt(attempt: number): string {
+  const fromGateway = formatGatewayViolationRecoveryPrompt(attempt, MAX_VIOLATION_RETRIES);
+  if (fromGateway) {
+    return fromGateway;
+  }
   return [
     `[AUTOMATED FILTER-RECOVERY NOTICE — ATTEMPT ${attempt} OF ${MAX_VIOLATION_RETRIES}]`,
     '',

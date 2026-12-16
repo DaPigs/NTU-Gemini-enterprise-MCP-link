@@ -6,6 +6,10 @@ import type { ServerConfig, ConnectionStatus } from '../types/stores';
 import { logMessage } from '../utils/helpers';
 import { pluginRegistry } from '../plugins';
 import { META_TOOLS, runMetaTool } from './metaTools';
+import {
+  applyGatewayBridgeConfig,
+  isGeminiEnterpriseHost,
+} from '../components/sidebar/Instructions/website_specific_instruction/gemini_enterprise';
 
 // Wording that marks a tool error as an argument/validation failure worth
 // answering with the expected schema ("requires"/"must be one of" are the
@@ -32,6 +36,8 @@ class McpClient {
   private isInitialized = false;
   private heartbeatInterval: number | null = null;
   private readonly HEARTBEAT_INTERVAL = 30000; // 30 seconds
+  private inFlightBridgeSync: Promise<boolean> | null = null;
+  private lastBridgeSyncAt = 0;
 
   private constructor() {
     this.initialize();
@@ -254,13 +260,20 @@ class McpClient {
 
     logMessage(`[McpClient] Connection status changed to: ${status}${error ? ` (${error})` : ''}`);
 
+    const wasConnected = store.status === 'connected';
+
     switch (status) {
       case 'connected':
         store.setConnected(Date.now());
         // Emit event for other components
         eventBus.emit('connection:status-changed', { status, error: undefined });
         logMessage(`[McpClient] Emitted connected status to event bus`);
-        
+
+        // Fetch hot-reloaded gateway prompt templates only on connect transition
+        if (!wasConnected) {
+          void this.syncBridgeConfig(false);
+        }
+
         // Automatically fetch tools when connected
         this.getAvailableTools(true).then(tools => {
           logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
@@ -688,7 +701,8 @@ class McpClient {
         // Emit connected event for other components
         eventBus.emit('connection:status-changed', { status: 'connected', error: undefined });
 
-        // Refresh tools after successful reconnection
+        // Refresh gateway prompt templates and tools after successful reconnection
+        await this.syncBridgeConfig(true);
         try {
           await this.getAvailableTools(true);
           logMessage('[McpClient] Tools refreshed after successful reconnection');
@@ -745,6 +759,49 @@ class McpClient {
   /**
    * Fetch current server configuration from background storage
    */
+  async syncBridgeConfig(force = false): Promise<boolean> {
+    if (!isGeminiEnterpriseHost()) {
+      return false;
+    }
+    if (!force && this.inFlightBridgeSync) {
+      return this.inFlightBridgeSync;
+    }
+    if (!force && Date.now() - this.lastBridgeSyncAt < 500) {
+      return true;
+    }
+
+    const run = (async (): Promise<boolean> => {
+      try {
+        const uri = useConnectionStore.getState().serverConfig?.uri;
+        const response = await contextBridge.sendMessage(
+          'background',
+          'mcp:get-bridge-config',
+          { uri },
+          { timeout: 3500 },
+        );
+        this.lastBridgeSyncAt = Date.now();
+        if (response?.ok && response?.config) {
+          applyGatewayBridgeConfig(response.config);
+          logMessage(`[McpClient] Synced dynamic bridge prompt config from ${response.bridgeUrl || 'gateway'}`);
+          return true;
+        }
+        applyGatewayBridgeConfig(null);
+        return false;
+      } catch (err) {
+        applyGatewayBridgeConfig(null);
+        logMessage(
+          `[McpClient] Bridge config sync unavailable, using built-in fallback: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      } finally {
+        this.inFlightBridgeSync = null;
+      }
+    })();
+
+    this.inFlightBridgeSync = run;
+    return run;
+  }
+
   async getServerConfig(): Promise<ServerConfig> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
@@ -819,6 +876,7 @@ class McpClient {
       if (success) {
         // Update local store
         useConnectionStore.getState().setServerConfig(config);
+        void this.syncBridgeConfig(true);
         logMessage('[McpClient] Server config updated successfully');
       } else {
         logMessage('[McpClient] Server config update failed');

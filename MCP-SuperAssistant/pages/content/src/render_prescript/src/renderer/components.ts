@@ -301,7 +301,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   }
 
   // Detect format and extract function name and parameters
-  const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call');
+  const isXmlToolBlock = /^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i.test(rawContent);
+  const isJSON = !isXmlToolBlock && rawContent.includes('"type"') && rawContent.includes('function_call_start');
   const functionName = extractFunctionName(rawContent);
 
   let parameters: Record<string, any>;

@@ -171,8 +171,8 @@ const parameterContentCache = new Map<string, Map<string, string>>(); // blockId
  */
 const cacheParameterContent = (blockId: string, content: string): void => {
   // Detect format
-  const isJSON =
-    content.includes('"type"') && (content.includes('function_call_start') || content.includes('parameter'));
+  const isXmlStreamContent = /^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i.test(content);
+  const isJSON = !isXmlStreamContent && content.includes('"type"') && content.includes('function_call_start');
 
   let params;
   if (isJSON) {
@@ -269,7 +269,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   }
 
   const content = node.textContent?.substring(0, 100) || '';
-  const isJSON = content.includes('"type"');
+  const isJSON = !/^\s*(?:```[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i.test(content) && content.includes('"type"') && content.includes('function_call_start');
 
   if (CONFIG.debug) {
     logger.debug(
