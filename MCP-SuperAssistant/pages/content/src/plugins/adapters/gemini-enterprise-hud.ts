@@ -2098,18 +2098,26 @@ export class GeminiEnterpriseHud {
       this.notifySubmissionStarted(true);
       this.beginTurn(true);
       this.applyActiveMode('working');
+    } else if (
+      !path.some(n => n.classList.contains('function-block') || n.id === 'ge-tool-log-host' || n.id === 'mcp-sidebar-shadow-host') &&
+      path.some(n =>
+        n.matches(
+          'ucs-suggested-questions button, ucs-suggested-question, .suggested-question, [class*="suggested-question"] button, [class*="suggestion-chip"]',
+        ),
+      )
+    ) {
+      this.notifySubmissionStarted(true);
     }
   }
 
   private onWindowKeydown(event: KeyboardEvent): void {
+    // Allow plain Enter as well as Ctrl+Enter / Cmd+Enter prompt submission shortcuts
     if (
       !event.isTrusted ||
       event.key !== 'Enter' ||
       event.isComposing ||
       event.shiftKey ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey
+      event.altKey
     ) {
       return;
     }

@@ -639,6 +639,103 @@ const isGeminiEnterprisePage = (): boolean =>
   typeof window !== 'undefined' && window.location.hostname.includes('vertexaisearch.cloud.google.com');
 
 /**
+ * Walk across light DOM + open ShadowRoots to find the enclosing <ucs-summary> turn host.
+ */
+const findEnclosingSummaryHost = (el: Element | null | undefined): Element | null => {
+  let cur: Element | null = el ?? null;
+  while (cur) {
+    if (cur.localName === 'ucs-summary') {
+      return cur;
+    }
+    if (cur.parentElement) {
+      cur = cur.parentElement;
+    } else {
+      const root = cur.getRootNode();
+      cur = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? root.host : null;
+    }
+  }
+  return null;
+};
+
+/**
+ * Per-turn (<ucs-summary>) auto-execution tracking for Gemini Enterprise:
+ * - `turnScheduledKeys` prevents spawning duplicate 500ms timers when Lit re-renders within the same turn,
+ *   while allowing `findReplacementBlock` to hop onto the newly mounted connected `.function-block`.
+ * - `turnExecutedKeys` prevents re-executing a tool call within the same <ucs-summary> after `.execute-button`
+ *   has been clicked, WITHOUT blocking identical calls (`local_pc_read_process`, `pnpm build`, etc.) on future turns!
+ */
+const turnScheduledKeys = new WeakMap<Element, Set<string>>();
+const turnExecutedKeys = new WeakMap<Element, Set<string>>();
+
+const buildScopeExecKey = (callId: string, contentSignature: string, functionName?: string): string =>
+  `${functionName || ''}:${callId}:${contentSignature}`;
+
+const isTurnCallScheduledOrExecuted = (
+  scopeSummary: Element | null,
+  callId: string,
+  contentSignature: string,
+  functionName?: string,
+): boolean => {
+  if (!scopeSummary) return false;
+  const key = buildScopeExecKey(callId, contentSignature, functionName);
+  return Boolean(turnScheduledKeys.get(scopeSummary)?.has(key) || turnExecutedKeys.get(scopeSummary)?.has(key));
+};
+
+const isTurnCallExecuted = (
+  scopeSummary: Element | null,
+  callId: string,
+  contentSignature: string,
+  functionName?: string,
+): boolean => {
+  if (!scopeSummary) return false;
+  const key = buildScopeExecKey(callId, contentSignature, functionName);
+  return Boolean(turnExecutedKeys.get(scopeSummary)?.has(key));
+};
+
+const markTurnCallScheduled = (
+  scopeSummary: Element | null,
+  callId: string,
+  contentSignature: string,
+  functionName?: string,
+): void => {
+  if (!scopeSummary) return;
+  const key = buildScopeExecKey(callId, contentSignature, functionName);
+  let set = turnScheduledKeys.get(scopeSummary);
+  if (!set) {
+    set = new Set<string>();
+    turnScheduledKeys.set(scopeSummary, set);
+  }
+  set.add(key);
+};
+
+const unmarkTurnCallScheduled = (
+  scopeSummary: Element | null,
+  callId: string,
+  contentSignature: string,
+  functionName?: string,
+): void => {
+  if (!scopeSummary) return;
+  const key = buildScopeExecKey(callId, contentSignature, functionName);
+  turnScheduledKeys.get(scopeSummary)?.delete(key);
+};
+
+const markTurnCallExecuted = (
+  scopeSummary: Element | null,
+  callId: string,
+  contentSignature: string,
+  functionName?: string,
+): void => {
+  if (!scopeSummary) return;
+  const key = buildScopeExecKey(callId, contentSignature, functionName);
+  let set = turnExecutedKeys.get(scopeSummary);
+  if (!set) {
+    set = new Set<string>();
+    turnExecutedKeys.set(scopeSummary, set);
+  }
+  set.add(key);
+};
+
+/**
  * Bug A guard: suppresses auto-execution on initial page load / refresh hydration and on
  * historical conversation turns, even when all 3 auto toggles + autoDiscovery are enabled.
  */
@@ -1226,6 +1323,12 @@ const AutoExecutionUtils = {
 
       if (attempts > MAX_AUTO_EXECUTE_ATTEMPTS) {
         logger.debug(`Auto-execute: Giving up on block ${blockId} after ${attempts - 1} attempts`);
+        unmarkTurnCallScheduled(
+          functionDetails?.ownerSummary ?? null,
+          functionDetails?.callId,
+          functionDetails?.contentSignature,
+          functionDetails?.functionName,
+        );
         executionTracker.cleanupBlock(blockId);
         releaseScheduledSlot();
         return;
@@ -1242,34 +1345,59 @@ const AutoExecutionUtils = {
       PerformanceUtils.setManagedTimeout(
         `auto-exec-${blockId}-${attempts}`,
         () => {
-          let currentBlock = renderedFunctionBlocks.get(blockId) || findFunctionBlockById(blockId);
+          const onGePage = isGeminiEnterprisePage();
+          const ownerSummary: Element | null = functionDetails.ownerSummary ?? null;
+          let currentBlock: HTMLDivElement | null =
+            renderedFunctionBlocks.get(blockId) || findFunctionBlockById(blockId);
 
-          if (!currentBlock) {
-            logger.debug(`Auto-execute: Original block ${blockId} not found. Searching for replacement...`);
-            currentBlock = AutoExecutionUtils.findReplacementBlock(functionDetails);
+          // Discard detached streaming blocks replaced by Lit when stream finalized
+          if (currentBlock && !currentBlock.isConnected) {
+            renderedFunctionBlocks.delete(blockId);
+            currentBlock = null;
           }
 
           if (!currentBlock) {
+            logger.debug(`Auto-execute: Original block ${blockId} detached/missing. Searching for replacement...`);
+            currentBlock = AutoExecutionUtils.findReplacementBlock(functionDetails);
+          }
+
+          if (!currentBlock || !currentBlock.isConnected) {
             logger.debug(
-              `Auto-execute: Block ${blockId} not found (attempt ${attempts}/${MAX_AUTO_EXECUTE_ATTEMPTS})`,
+              `Auto-execute: Block ${blockId} not found in live DOM (attempt ${attempts}/${MAX_AUTO_EXECUTE_ATTEMPTS})`,
             );
             if (attempts < MAX_AUTO_EXECUTE_ATTEMPTS) {
               setupAutoExecution();
             } else {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - not found in DOM`);
+              unmarkTurnCallScheduled(
+                ownerSummary,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              );
               executionTracker.cleanupBlock(blockId);
               releaseScheduledSlot();
             }
             return;
           }
 
-          const finalCheckExecuted = getPreviousExecution(
-            functionDetails.functionName,
-            functionDetails.callId,
-            functionDetails.contentSignature,
-          );
+          const resolvedSummary = ownerSummary || (onGePage ? findEnclosingSummaryHost(currentBlock) : null);
+          const finalCheckExecuted = onGePage && resolvedSummary
+            ? isTurnCallExecuted(
+                resolvedSummary,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              )
+            : Boolean(
+                getPreviousExecution(
+                  functionDetails.functionName,
+                  functionDetails.callId,
+                  functionDetails.contentSignature,
+                ),
+              );
           if (finalCheckExecuted) {
-            logger.debug(`Auto-execute: Function already executed, skipping.`);
+            logger.debug(`Auto-execute: Function already executed in current scope, skipping.`);
             executionTracker.cleanupBlock(blockId);
             releaseScheduledSlot();
             return;
@@ -1279,6 +1407,21 @@ const AutoExecutionUtils = {
           if (executeButton) {
             logger.debug(`Auto-execute: Enqueuing function ${functionDetails.functionName}`);
             const blockToSettle = currentBlock;
+            if (onGePage && resolvedSummary) {
+              markTurnCallExecuted(
+                resolvedSummary,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              );
+            } else {
+              executionTracker.markFunctionExecuted(
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              );
+            }
+            executionTracker.markBlockExecuted(blockToSettle.getAttribute('data-block-id') || blockId);
             // Increment __mcpExecPending BEFORE releasing __mcpAutoExecScheduled for a zero-gap handoff
             (window as any).__mcpExecPending = ((window as any).__mcpExecPending || 0) + 1;
             releaseScheduledSlot();
@@ -1286,8 +1429,19 @@ const AutoExecutionUtils = {
               .then(async () => {
                 try {
                   telemetry('auto_execute');
-                  blockToSettle.querySelector<HTMLButtonElement>('.execute-button')?.click();
-                  await waitForSettled(blockToSettle);
+                  let targetBtn = blockToSettle.isConnected
+                    ? blockToSettle.querySelector<HTMLButtonElement>('.execute-button')
+                    : null;
+                  let settleTarget = blockToSettle;
+                  if (!targetBtn) {
+                    const fallbackBlock = AutoExecutionUtils.findReplacementBlock(functionDetails, true);
+                    if (fallbackBlock) {
+                      settleTarget = fallbackBlock;
+                      targetBtn = fallbackBlock.querySelector<HTMLButtonElement>('.execute-button');
+                    }
+                  }
+                  targetBtn?.click();
+                  await waitForSettled(settleTarget);
                 } catch (e) {
                   logger.error('Auto-execute chain error:', e);
                 }
@@ -1302,6 +1456,12 @@ const AutoExecutionUtils = {
               setupAutoExecution();
             } else {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - button not found`);
+              unmarkTurnCallScheduled(
+                resolvedSummary,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              );
               executionTracker.cleanupBlock(blockId);
               releaseScheduledSlot();
             }
@@ -1314,25 +1474,50 @@ const AutoExecutionUtils = {
     setupAutoExecution();
   },
 
-  findReplacementBlock: (functionDetails: any): HTMLDivElement | null => {
+  findReplacementBlock: (functionDetails: any, ignoreTurnExecuted = false): HTMLDivElement | null => {
+    const onGePage = isGeminiEnterprisePage();
+    const ownerSummary: Element | null = functionDetails.ownerSummary ?? null;
     const potentialBlocks = querySelectorAllDeep<HTMLDivElement>('.function-block');
-    for (const block of potentialBlocks) {
-      // Match on the rendered (format-normalised) name + call-id instead of re-parsing the raw
-      // body with an XML-only <invoke> regex. That regex never matched JSON/JSONL (compact-mode)
-      // blocks, so when the page re-rendered a compact block during the auto-execute delay the
-      // recovery lookup always failed and auto-execute silently never fired.
+
+    // Iterate newest-first (bottom-up) so long conversations never match historical call_id="1" cards!
+    for (let idx = potentialBlocks.length - 1; idx >= 0; idx--) {
+      const block = potentialBlocks[idx];
+      if (!block || !block.isConnected) continue;
+      if (
+        block.classList.contains('exec-running') ||
+        block.classList.contains('exec-success') ||
+        block.classList.contains('exec-error') ||
+        block.querySelector('.function-result-success, .function-result-error')
+      ) {
+        continue;
+      }
+      if (ownerSummary && findEnclosingSummaryHost(block) !== ownerSummary) {
+        continue;
+      }
+
       const name = block.querySelector('.function-name-text')?.textContent?.trim();
       const callId = block.querySelector('.call-id')?.textContent?.trim();
 
       if (name === functionDetails.functionName && callId === functionDetails.callId) {
-        const alreadyExecuted = getPreviousExecution(
-          functionDetails.functionName,
-          functionDetails.callId,
-          functionDetails.contentSignature,
-        );
+        const blockSummary = ownerSummary || (onGePage ? findEnclosingSummaryHost(block) : null);
+        const alreadyExecuted = onGePage && blockSummary
+          ? (!ignoreTurnExecuted &&
+              isTurnCallExecuted(
+                blockSummary,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+                functionDetails.functionName,
+              ))
+          : Boolean(
+              getPreviousExecution(
+                functionDetails.functionName,
+                functionDetails.callId,
+                functionDetails.contentSignature,
+              ),
+            );
 
         if (!alreadyExecuted) {
-          logger.debug(`Auto-execute: Found replacement block, attempting execution.`);
+          logger.debug(`Auto-execute: Found connected replacement block, attempting execution.`);
           return block;
         }
       }
@@ -1602,7 +1787,14 @@ const renderCard = (
       const autoExecuteEnabled = automationState.autoExecute;
       const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
-      if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
+      const onGeMulti = isGeminiEnterprisePage();
+      const ownerSummaryMulti = onGeMulti ? findEnclosingSummaryHost(block) : null;
+      const alreadyHandledMulti =
+        onGeMulti && ownerSummaryMulti
+          ? isTurnCallScheduledOrExecuted(ownerSummaryMulti, callId, contentSignature, functionName)
+          : executionTracker.isFunctionExecuted(callId, contentSignature, functionName);
+
+      if (contentSignature && !alreadyHandledMulti) {
         if (isInUserMessage(block)) {
           return;
         }
@@ -1617,7 +1809,9 @@ const renderCard = (
           return;
         }
 
-        executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
+        if (onGeMulti && ownerSummaryMulti) {
+          markTurnCallScheduled(ownerSummaryMulti, callId, contentSignature, functionName);
+        }
         executionTracker.markBlockExecuted(cardId);
 
         const functionDetails = {
@@ -1625,6 +1819,7 @@ const renderCard = (
           callId,
           contentSignature,
           params: completeParameters || {},
+          ownerSummary: ownerSummaryMulti,
         };
 
         AutoExecutionUtils.setupOptimizedAutoExecution(cardId, functionDetails);
@@ -2054,7 +2249,14 @@ export const renderFunctionCall = (
       // read it defensively so this compiles regardless of merge order. Meta names are a fixed contract.
       const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
-      if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
+      const onGeSingle = isGeminiEnterprisePage();
+      const ownerSummarySingle = onGeSingle ? findEnclosingSummaryHost(block) : null;
+      const alreadyHandledSingle =
+        onGeSingle && ownerSummarySingle
+          ? isTurnCallScheduledOrExecuted(ownerSummarySingle, callId, contentSignature, functionName)
+          : executionTracker.isFunctionExecuted(callId, contentSignature, functionName);
+
+      if (contentSignature && !alreadyHandledSingle) {
         if (isInUserMessage(block)) {
           return true;
         }
@@ -2073,7 +2275,9 @@ export const renderFunctionCall = (
           return true;
         }
 
-        executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
+        if (onGeSingle && ownerSummarySingle) {
+          markTurnCallScheduled(ownerSummarySingle, callId, contentSignature, functionName);
+        }
         executionTracker.markBlockExecuted(blockId);
 
         logger.debug(`Setting up auto-execution for block ${blockId} (${functionName})`);
@@ -2083,6 +2287,7 @@ export const renderFunctionCall = (
           callId,
           contentSignature,
           params: completeParameters || {},
+          ownerSummary: ownerSummarySingle,
         };
 
         AutoExecutionUtils.setupOptimizedAutoExecution(blockId, functionDetails);

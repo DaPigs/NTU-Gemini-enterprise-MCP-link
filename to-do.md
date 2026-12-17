@@ -49,6 +49,9 @@ Updated: 2026-12-17 | Companion to `about.md`
 - [x] **Bug L (Fixed 2026-12-17) — XML Tool Calls Containing `"type"` Inside CDATA Misclassified as JSONL & Drop All Parameters**
   - **Done (2026-12-17):** Fixed XML-vs-JSON format detection across `jsonFunctionParser.ts` (`parseJSONLine` strict `VALID_JSON_CALL_TYPES` check + XML head bailout in `containsJSONFunctionCalls`), `parameterParser.ts` (`isJSONFormat`), `components.ts`, and `streamObserver.ts` so XML tool blocks containing JSON Schema literals (`"type": ...`) inside CDATA never route into the JSONL parser or drop parameters.
 
+- [x] **Bug M (Fixed 2026-12-17) — Auto-Execute Intermittently Skipped on Repeated/Polling Tool Calls & Post-Stream DOM Swaps**
+  - **Done (2026-12-17):** Diagnosed via live DevTools state dump (`mcp_url_based_function_history` + `block-1797505077577-di20aip`) and fixed all three auto-execute drop paths across `functionBlock.ts` and `gemini-enterprise-hud.ts`: (1) scoped Gemini Enterprise auto-execution deduplication to the enclosing `<ucs-summary>` turn (`WeakMap` `turnScheduledKeys` / `turnExecutedKeys`) instead of session-wide URL history so legitimate repeat calls (`local_pc_read_process` polling, repeated `pnpm build` / `git status` / `local_pc_read_file` with `call_id="1"`) execute reliably every turn while preserving historical/refresh suppression (`canAutoExecuteBlock`); (2) added `.isConnected` checks on `renderedFunctionBlocks`, deferred `markFunctionExecuted` until actual button enqueue, and reversed `findReplacementBlock()` to search newest-first within the active turn while skipping already-running/completed cards; and (3) added `Ctrl+Enter` / `Cmd+Enter` and suggested-question chip submission triggers in `GeminiEnterpriseHud`.
+
 ---
 
 ## 2. Performance Optimizations & Architecture Questions
