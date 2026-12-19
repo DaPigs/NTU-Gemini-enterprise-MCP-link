@@ -9,7 +9,7 @@
                              "binPath":  ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
                          },
     "browserMcp":  {
-                       "version":  "1.33.0",
+                       "version":  "1.35.0",
                        "binPath":  ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
                    }
 }

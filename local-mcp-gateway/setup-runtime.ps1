@@ -65,7 +65,7 @@ if (-not $VerifyOnly) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to install Python gateway or PC-Control dependencies" }
 
     Write-Host "`n[4/5] Installing Node MCP servers (Desktop Commander & Browser MCP)..." -ForegroundColor Cyan
-    & npm.cmd install --prefix $NpmDir --no-audit --no-fund "@wonderwhy-er/desktop-commander@^0.3.5" "@agent360/browser-mcp@^1.33.0"
+    & npm.cmd install --prefix $NpmDir --no-audit --no-fund "@wonderwhy-er/desktop-commander@^0.3.5" "@agent360/browser-mcp@^1.35.0"
     if ($LASTEXITCODE -ne 0) { throw "Failed to install npm MCP servers into .mcp-runtime/npm" }
 }
 
@@ -83,7 +83,7 @@ $ManifestObj = [ordered]@{
         binPath = ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
     }
     browserMcp = [ordered]@{
-        version = "1.33.0"
+        version = "1.35.0"
         binPath = ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
     }
 }
