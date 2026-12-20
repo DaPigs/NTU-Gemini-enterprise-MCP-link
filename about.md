@@ -1,5 +1,5 @@
 # Project Continuity & Architecture Reference (AI Maintainer Guide)
-Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Live-Verified) | Domain: Browser Extension & Local Tool Bridge
+Snapshot: 2026-12-20 (v2.4.0 — Bugs A–M & Optimizations 1–8 Completed & Live-Verified) | Domain: Browser Extension & Local Tool Bridge
 
 > Notation Legend for AI Readers: For plain-text paste compatibility, angle brackets are written as `‹` and `›`, and certain reserved words contain a middle dot `·` (for example `do·cument`, `sc·ript`, `sy·stem`, `pr·ompt`, `in·structions`, `fn_calls`). Remove `·` and restore standard ASCII angle brackets when searching or editing actual source files.
 
@@ -29,6 +29,10 @@ Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Li
     - **Optimization 3 (Hybrid Scratchpad + Surgical `edit_block`):** Auto-persists `local_pc_codemode_execute` sc·ripts to `.mcp-runtime/scratch/`, adds `difflib` closest-match hints to `local_pc_edit_block`, and enforces UTF-8 + Git `bin` on `PATH`.
     - **Optimization 4 (`512 KB` / `10,000`-Line Gateway Cap):** Raised global gateway output cap to `512 KB` (`128 KB` head + `384 KB` tail spillover) with whole-line byte-budget pagination.
     - **Optimization 5 (`v4` Zero-Freeze Long-Chat Streaming, Thinking & Submit):** Gated historical `‹ucs-summary›` updates via Closure `ReactiveElement.shouldUpdate` (`Gla`) + adaptive `ucs-conversation` stream throttling + Shadow-DOM observer/polling cleanup, cutting single-packet CPU stalls on a 193-turn session from **`2,005.3 ms` to `72.4 ms`** (`6.6 ms/pkt` across 10-packet streaming bursts — **`> 300×` faster**) and eliminating multi-second HUD timer freezes and backward scroll jumps. See Section 4.4.
+  - **Wave 4 (Bugs J–M, Hot-Reloadable `/bridge-config` & 8-Suite Curated MCP Ecosystem — Tracked in [to-do.md](to-do.md)):**
+    - **Bugs J–M:** Citation-bracket indexing guardrails, `>12`-call batch coalescing in `automation.service.ts`, strict XML-vs-JSONL detection when CD·ATA payloads contain `"type"`, and per-turn (`‹ucs-summary›` `WeakMap`) auto-execution deduplication so legitimate repeat/polling tool calls never stall.
+    - **Optimizations 6 & 7:** Hot-reloadable `GET /bridge-config` Markdown pr·ompt templates (`bridge_prompt.md`, `filter_recovery_prompt.md`), `sanitize_triggers=True` reads, trailing-whitespace fallback in `local_pc_edit_block`, and `isolated=True` child-process execution in `local_pc_codemode_execute`.
+    - **Optimization 8 (8-Suite MCP Expansion, Redundancy Pruning & Deterministic Middleware):** Integrated `@upstash/context7-mcp` (`c7_*`), `codebase-memory-mcp` (`cbm_*`), isolated `serena-agent` (`serena_*` in `.mcp-runtime/venv-serena` via headless `serena_context.yml`), and `markitdown-mcp` (`md_*`); added `DownstreamServerSpec.excluded_tools` pruning `33+` duplicate/telemetry tools (`112` curated tools total); added deterministic path-to-`file:///` normalization on `md_convert_to_markdown`, one-shot `_serena_dirty_files` LSP sync notes in `GatewayHub`, and dynamically gated `{{SUITE_ROUTING_HINTS}}` in `bridge_prompt.md`.
 
 ## 2. Project Guardrails & Operational Notes
 - Collaboration Workflow Preferences:
@@ -54,7 +58,7 @@ Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Li
 
 ### 4.1 Stack & Host DOM Topology
 - **Extension Stack:** TypeSc·ript, React 18, Zustand (`persist` + `devtools` + event-driven `.subscribe()`), TailwindCSS, Vite `6.4.6`, Rollup `4.68.3`, esbuild `0.25.12`, Turbo. Outputs to `MCP-SuperAssistant/dist/` (`manifest.json`, `background.js`, `ge-fast-stream.js`, `content/index.iife.js`, `content/index.css`).
-- **Gateway Stack:** Python `3.13` (`local-mcp-gateway/gateway/native_tools.py`), aggregating `local_pc_*`, `dc_*`, `agent360_*`, and `pcc_*` behind `http://127.0.0.1:3006/mcp`.
+- **Gateway Stack:** Python `3.11+` (`local-mcp-gateway/gateway/`), aggregating 8 curated suites (`112` tools total after `excluded_tools` pruning): `local_pc_*` (`12`), `dc_*` (`14`), `agent360_*` (`44`), `pcc_*` (`12`), `c7_*` (`2`), `cbm_*` (`13`), `serena_*` (`14`, isolated in `.mcp-runtime/venv-serena`), and `md_*` (`1`) behind `http://127.0.0.1:3006/mcp` (plus `/sse`, `/health`, and hot-reloadable `/bridge-config`).
 - **Gemini Enterprise Shadow-DOM & Closure Lit Architecture (`vertexaisearch.cloud.google.com`):**
   - Component hierarchy: `ucs-standalone-app` → `ucs-results` → `ucs-conversation` → `.turn` (`1..N`, last has `.turn.last`) → `ucs-summary` → `ucs-agent-thoughts` + (`ucs-text-streamer` → `ucs-response-markdown` → `ucs-fast-markdown` → slotted `‹pre›‹code›`).
   - Composer hierarchy: `ucs-search-bar` → `ucs-omnibar` → `ucs-prosemirror-editor` (`#agent-search-prosemirror-editor`) → `.ProseMirror` (`co·ntenteditable="true"`).
@@ -82,7 +86,8 @@ Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Li
 5. **Sidebar Instruction State & Automation Services**
    - Files: `pages/content/src/components/sidebar/In·structions/In·structionManager.tsx` (event-driven `useToolStore.subscribe`), `website_specific_instruction/gemini_enterprise.ts`, `services/input-chips.ts`, `services/automation.service.ts`.
 6. **Local Workstation Gateway**
-   - Files: `local-mcp-gateway/gateway/config.py`, `middleware.py`, `native_tools.py`.
+   - Files: `local-mcp-gateway/gateway/config.py`, `server.py`, `middleware.py`, `native_tools.py`, `stdio_client.py`, `serena_context.yml`, `bridge_prompt.md`, `filter_recovery_prompt.md`, and `local-mcp-gateway/setup-runtime.ps1`.
+   - Key details: `config.py` resolves `.mcp-runtime/venv`, `.mcp-runtime/venv-serena`, and `.mcp-runtime/npm` binaries via repo-relative `.mcp-runtime/runtime-manifest.json` and defines per-server `excluded_tools`; `server.py` enforces `excluded_tools` in `rebuild_tool_catalog()`, normalizes dash/underscore tool aliases, auto-converts local paths/`path=` aliases into `file:///` URIs for `md_convert_to_markdown`, tracks external `local_pc_write_file`/`local_pc_edit_block` mutations in `_serena_dirty_files` to emit one-shot LSP refresh notes on subsequent `serena_*` calls, and injects dynamic `{{ACTIVE_PREFIXES_INLINE}}`, `{{UI_ACTIONS_CLAUSE}}`, and `{{SUITE_ROUTING_HINTS}}` into `/bridge-config`.
 
 ### 4.4 Verified Benchmark & Video Comparison (`2026-12-11`, `v4` Build on 193-Turn / `173,293`-Element Session)
 - **Root Cause Identified via Live CDP Microtask Flamegraph `(verified)`:**
@@ -100,5 +105,5 @@ Snapshot: 2026-12-11 (v2.2.0 — Bugs A–I & Optimizations 1–5 Completed & Li
 - Calling `local_pc_read_file` directly on raw HTML/DOM source files without sanitizing angle brackets and reserved tokens.
 
 ## 6. Current Status & Maintenance Checklist
-- All Wave 1, Wave 2 (Bugs A–I), and Wave 3 (Optimizations 1–5) items are **completed, built into `MCP-SuperAssistant/dist/`, and live-verified**.
+- All Wave 1, Wave 2 (Bugs A–I), Wave 3 (Optimizations 1–5), and Wave 4 (Bugs J–M & Optimizations 6–8, including the 8-suite curated Local MCP Gateway) items are **completed, persisted in `setup-runtime.ps1` / `MCP-SuperAssistant/dist/`, and live-verified**.
 - Optional future micro-optimization (only if `> 50 KB` multi-chip flushes ever feel noticeable): bypass ProseMirror DOM layout during `flushBeforeSubmit()` or yield once between `insertText()` and `submitBtn.click()` to shave the remaining `~1s` chip-flush transition down further.

@@ -10,7 +10,7 @@ $GatewayDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot   = Split-Path -Parent $GatewayDir
 Set-Location $RepoRoot
 
-Write-Host "[1/5] Checking prerequisites (Python 3.10+ and Node.js/npm)..." -ForegroundColor Cyan
+Write-Host "[1/6] Checking prerequisites (Python 3.10+ and Node.js/npm)..." -ForegroundColor Cyan
 
 # Locate a working Python 3.10+ interpreter
 $PythonCmd = $null
@@ -37,18 +37,20 @@ $NodeVer = (& node -v).Trim()
 Write-Host "      Found Node.js $NodeVer" -ForegroundColor Green
 
 # Prepare .mcp-runtime directories
-$RuntimeDir = Join-Path $RepoRoot ".mcp-runtime"
-$VenvDir    = Join-Path $RuntimeDir "venv"
-$NpmDir     = Join-Path $RuntimeDir "npm"
-$LogsDir    = Join-Path $RuntimeDir "logs"
-$ScratchDir = Join-Path $RuntimeDir "scratch"
+$RuntimeDir    = Join-Path $RepoRoot ".mcp-runtime"
+$VenvDir       = Join-Path $RuntimeDir "venv"
+$SerenaVenvDir = Join-Path $RuntimeDir "venv-serena"
+$NpmDir        = Join-Path $RuntimeDir "npm"
+$LogsDir       = Join-Path $RuntimeDir "logs"
+$ScratchDir    = Join-Path $RuntimeDir "scratch"
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $NpmDir, $LogsDir, $ScratchDir | Out-Null
 
-$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+$VenvPython   = Join-Path $VenvDir "Scripts\python.exe"
+$SerenaPython = Join-Path $SerenaVenvDir "Scripts\python.exe"
 
 if (-not $VerifyOnly) {
-    Write-Host "`n[2/5] Creating Python virtual environment (.mcp-runtime/venv)..." -ForegroundColor Cyan
+    Write-Host "`n[2/6] Creating Python virtual environments (.mcp-runtime/venv & .mcp-runtime/venv-serena)..." -ForegroundColor Cyan
     if (-not (Test-Path $VenvPython)) {
         & $PythonCmd @PythonArgs -m venv $VenvDir
         if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment at .mcp-runtime/venv" }
@@ -56,28 +58,43 @@ if (-not $VerifyOnly) {
         Write-Host "      Existing virtual environment found -- reusing .mcp-runtime/venv" -ForegroundColor DarkGray
     }
 
-    Write-Host "`n[3/5] Installing Gateway & PC-Control Python packages..." -ForegroundColor Cyan
+    if (-not (Test-Path $SerenaPython)) {
+        & $PythonCmd @PythonArgs -m venv $SerenaVenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create isolated Serena virtual environment at .mcp-runtime/venv-serena" }
+    } else {
+        Write-Host "      Existing Serena virtual environment found -- reusing .mcp-runtime/venv-serena" -ForegroundColor DarkGray
+    }
+
+    Write-Host "`n[3/6] Installing Gateway, MarkItDown & PC-Control Python packages..." -ForegroundColor Cyan
     & $VenvPython -m pip install --upgrade pip
     if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip inside .mcp-runtime/venv" }
 
     $PcControlPath = Join-Path $RepoRoot "MCP-Servers\PC-Control"
-    & $VenvPython -m pip install uvicorn starlette mcp openpyxl python-docx -e $PcControlPath
-    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python gateway or PC-Control dependencies" }
+    & $VenvPython -m pip install uvicorn starlette mcp openpyxl python-docx markitdown-mcp "markitdown[all]" -e $PcControlPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python gateway, MarkItDown, or PC-Control dependencies" }
 
-    Write-Host "`n[4/5] Installing Node MCP servers (Desktop Commander & Browser MCP)..." -ForegroundColor Cyan
-    & npm.cmd install --prefix $NpmDir --no-audit --no-fund "@wonderwhy-er/desktop-commander@^0.3.5" "@agent360/browser-mcp@^1.35.0"
+    Write-Host "`n[4/6] Installing isolated Serena LSP MCP server (.mcp-runtime/venv-serena)..." -ForegroundColor Cyan
+    & $SerenaPython -m pip install --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip inside .mcp-runtime/venv-serena" }
+
+    & $SerenaPython -m pip install "serena-agent>=2.1.0"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install serena-agent inside .mcp-runtime/venv-serena" }
+
+    Write-Host "`n[5/6] Installing Node MCP servers (Desktop Commander, Browser MCP, Context7 & Codebase Memory)..." -ForegroundColor Cyan
+    & npm.cmd install --prefix $NpmDir --no-audit --no-fund "@wonderwhy-er/desktop-commander@^0.3.5" "@agent360/browser-mcp@^1.35.0" "@upstash/context7-mcp@^4.9.15" "codebase-memory-mcp@^0.13.0"
     if ($LASTEXITCODE -ne 0) { throw "Failed to install npm MCP servers into .mcp-runtime/npm" }
 }
 
-Write-Host "`n[5/5] Writing portable relative .mcp-runtime/runtime-manifest.json & verifying Gateway..." -ForegroundColor Cyan
+Write-Host "`n[6/6] Writing portable relative .mcp-runtime/runtime-manifest.json & verifying Gateway..." -ForegroundColor Cyan
 
 $ManifestPath = Join-Path $RuntimeDir "runtime-manifest.json"
 $ManifestObj = [ordered]@{
-    venvPython  = ".mcp-runtime/venv/Scripts/python.exe"
-    nodeExe     = "node"
-    logDir      = ".mcp-runtime/logs"
-    scratchDir  = ".mcp-runtime/scratch"
-    gatewayDir  = "local-mcp-gateway"
+    venvPython       = ".mcp-runtime/venv/Scripts/python.exe"
+    serenaVenvPython = ".mcp-runtime/venv-serena/Scripts/python.exe"
+    nodeExe          = "node"
+    logDir           = ".mcp-runtime/logs"
+    scratchDir       = ".mcp-runtime/scratch"
+    gatewayDir       = "local-mcp-gateway"
     desktopCommander = [ordered]@{
         version = "0.3.5"
         binPath = ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
@@ -86,11 +103,27 @@ $ManifestObj = [ordered]@{
         version = "1.35.0"
         binPath = ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
     }
+    context7 = [ordered]@{
+        version = "4.9.15"
+        binPath = ".mcp-runtime/npm/node_modules/@upstash/context7-mcp/dist/index.js"
+    }
+    codebaseMemory = [ordered]@{
+        version = "0.13.0"
+        binPath = ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
+    }
+    serena = [ordered]@{
+        version = "2.1.0"
+        binPath = ".mcp-runtime/venv-serena/Scripts/serena.exe"
+    }
+    markitdown = [ordered]@{
+        version = "0.0.1a9"
+        binPath = ".mcp-runtime/venv/Scripts/markitdown-mcp.exe"
+    }
 }
 $ManifestJson = $ManifestObj | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText($ManifestPath, $ManifestJson + "`n", [System.Text.UTF8Encoding]::new($false))
 
-& $VenvPython -c "import sys; sys.path.insert(0, 'local-mcp-gateway'); from gateway.config import load_gateway_config; cfg = load_gateway_config(); keys = [s.key for s in cfg.downstream_specs]; print('      Verified downstream servers:', ', '.join(keys)); raise SystemExit(0 if len(keys) >= 3 else 1)"
+& $VenvPython -c "import sys; sys.path.insert(0, 'local-mcp-gateway'); from gateway.config import load_gateway_config; cfg = load_gateway_config(); keys = [s.key for s in cfg.downstream_specs]; print('      Verified downstream servers:', ', '.join(keys)); raise SystemExit(0 if len(keys) >= 7 else 1)"
 if ($LASTEXITCODE -ne 0) {
     throw "Gateway verification failed: one or more downstream MCP server binaries could not be resolved."
 }

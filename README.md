@@ -19,6 +19,10 @@ A real-time local workstation bridge that connects **Google Gemini Enterprise** 
 - **Independent Downstream MCP Servers & SDKs (Unmodified, Installed via `setup-mcp.cmd`):**
   - **[Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP)** (`@wonderwhy-er/desktop-commander`) by **Eduard Ruzga / Desktop Commander SIA** — `MIT License`.
   - **[Agent360 Browser MCP](https://github.com/Agent360dk/browser-mcp)** (`@agent360/browser-mcp` & companion Chrome Web Store extension) by **Agent360 Group ApS / Gustav Louv** — `MIT License`.
+  - **[Context7 MCP](https://github.com/upstash/context7)** (`@upstash/context7-mcp`) by **Upstash** — `MIT License`.
+  - **[Codebase Memory MCP](https://github.com/DeusData/codebase-memory-mcp)** (`codebase-memory-mcp`) by **DeusData** — `MIT License`.
+  - **[Serena](https://github.com/oraios/serena)** (`serena-agent`) by **Oraios AI** — `GPL-3.0-or-later` *(executed strictly as an isolated out-of-process stdio server inside `.mcp-runtime/venv-serena/`; never linked or redistributed in this repository)*.
+  - **[MarkItDown & MarkItDown-MCP](https://github.com/microsoft/markitdown)** (`markitdown-mcp`, `markitdown[all]`) by **Microsoft / AutoGen Team** — `MIT License`.
   - **[Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk)** (`mcp`) by **Anthropic, PBC & MCP contributors** — `MIT License`.
   - *Note:* These downstream packages are fetched dynamically via `npm` and `pip` into the git-ignored `.mcp-runtime/` folder during local setup and are not redistributed in this repository. All third-party product names, logos, and trademarks remain the property of their respective owners.
 
@@ -36,14 +40,18 @@ The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in t
 - **Zero-Freeze Long-Chat Streaming & Safety Guards:** Buffers active response streams behind a lightweight `Receiving response` progress pill (rendering the complete markdown/code output in a single pass while keeping live thought streams intact), gates completed historical turns so 200+ turn sessions stay lag-free, blocks historical tool calls from re-running on page refresh, and automatically recovers from false-positive platform input-filter blocks.
 
 ### Included MCP Servers & Tool Suites
-All four tool suites are aggregated behind a single local Streamable HTTP / SSE gateway (`local-mcp-gateway`) with a `512 KB` (`10,000`-line) output cap and automatic spillover logging to `.mcp-runtime/logs/`:
+All eight tool suites (`112` curated tools after cross-suite redundancy and telemetry stripping) are aggregated behind a single local Streamable HTTP / SSE gateway (`local-mcp-gateway`) with hot-reloadable `/bridge-config` prompt templates, a `512 KB` (`10,000`-line) output cap, and automatic spillover logging to `.mcp-runtime/logs/`:
 
 | Tool Prefix | Server / Package | Capabilities Provided |
 |---|---|---|
-| `local_pc_*` | **Native Gateway Tools** (`local-mcp-gateway`) | Atomic UTF-8 file read/write, surgical `local_pc_edit_block` (with fuzzy closest-match hints), Excel (`.xlsx`) & Word (`.docx`) editing, non-blocking PowerShell processes, and persistent `.mcp-runtime/scratch/` Python `codemode` execution. |
-| `dc_*` | **Desktop Commander** (`@wonderwhy-er/desktop-commander`) | Streaming file/text search, directory & file metadata, PDF creation, and interactive REPL/terminal session management. |
-| `agent360_*` | **Browser MCP** (`@agent360/browser-mcp`) | Chrome tab automation: navigate, click, fill forms, scroll virtualized lists, take screenshots, read console/network logs, and run page JavaScript. |
-| `pcc_*` | **PC-Control** (`./MCP-Servers/PC-Control`) | Low-overhead Windows UI Automation: inspect open windows, read UI trees / WinRT OCR, and click/type/scroll apps without stealing window focus. |
+| `local_pc_*` | **Native Gateway Tools** (`local-mcp-gateway`) | `12` tools: atomic UTF-8 file read/write, surgical `local_pc_edit_block` (with fuzzy closest-match & trailing-whitespace fallback), Excel (`.xlsx`) & Word (`.docx`) editing, non-blocking PowerShell processes, and persistent/isolated `.mcp-runtime/scratch/` Python `codemode` execution. |
+| `dc_*` | **Desktop Commander** (`@wonderwhy-er/desktop-commander`) | `14` tools (pruned of duplicate single-file/config/telemetry bloat): multi-file reads, streaming file/content search, file metadata, PDF creation, and interactive stdin REPL sessions. |
+| `agent360_*` | **Browser MCP** (`@agent360/browser-mcp`) | `44` tools: Chrome tab automation—navigate, click, fill forms, scroll virtualized lists, capture screenshots/videos/PDFs, inspect console/network logs, and execute page JavaScript. |
+| `pcc_*` | **PC-Control** (`./MCP-Servers/PC-Control`) | `12` tools: low-overhead Windows UI Automation—inspect open windows, read UI trees / WinRT OCR, and click/type/scroll desktop apps without stealing focus. |
+| `c7_*` | **Context7** (`@upstash/context7-mcp`) | `2` tools (`c7_resolve-library-id`, `c7_query-docs` with dash/underscore alias support): live, version-accurate official documentation and code snippets for libraries, SDKs, and frameworks. |
+| `cbm_*` | **Codebase Memory** (`codebase-memory-mcp`) | `13` tools (pruned of raw grep/snippet/ADR overlaps): native Tree-sitter static AST indexing, BM25/Cypher call-graph queries, multi-hop caller/callee path tracing, architecture summaries, and Git diff impact mapping. |
+| `serena_*` | **Serena LSP** (`serena-agent` in isolated `.mcp-runtime/venv-serena`) | `14` pure-LSP tools (headless `serena_context.yml`, stripped of generic file/shell/memory bloat): type-aware symbol overview, declaration/reference/implementation lookup, file & symbol diagnostics, symbol-body edits, and workspace-wide `serena_rename_symbol` (paired with gateway external-edit dirty tracking). |
+| `md_*` | **MarkItDown** (`markitdown-mcp` + `markitdown[all]`) | `1` tool (`md_convert_to_markdown` with automatic local Windows/relative path-to-`file:///` normalization): converts `.pdf`, `.pptx`, `.docx`, `.xlsx`, `.html`, `.epub`, `.zip`, and URLs into clean Markdown. |
 
 ---
 
@@ -57,9 +65,10 @@ All four tool suites are aggregated behind a single local Streamable HTTP / SSE 
 ### Step 1 — Run the One-Click Runtime & MCP Server Installer
 1. Clone or download this repository to any folder on your PC.
 2. Double-click **`setup-mcp.cmd`** in the project root *(or run `.\setup-mcp.cmd` in PowerShell / Command Prompt)*.
-   - Creates `.mcp-runtime/venv` and installs the Gateway packages + bundled `PC-Control` (`pcc_*`).
-   - Installs `@wonderwhy-er/desktop-commander` (`dc_*`) and `@agent360/browser-mcp` (`agent360_*`) into `.mcp-runtime/npm`.
-   - Generates `.mcp-runtime/runtime-manifest.json` using portable relative paths and verifies all downstream servers.
+   - Creates `.mcp-runtime/venv` and installs the Gateway packages, `markitdown-mcp` + `markitdown[all]` (`md_*`), and bundled `PC-Control` (`pcc_*`).
+   - Creates an isolated `.mcp-runtime/venv-serena` environment and installs `serena-agent` (`serena_*`) so its pinned dependencies never conflict with the main gateway runtime.
+   - Installs `@wonderwhy-er/desktop-commander` (`dc_*`), `@agent360/browser-mcp` (`agent360_*`), `@upstash/context7-mcp` (`c7_*`), and `codebase-memory-mcp` (`cbm_*`) into `.mcp-runtime/npm`.
+   - Generates `.mcp-runtime/runtime-manifest.json` using portable repo-relative paths and verifies that all 7 downstream MCP servers resolve cleanly.
 
 ### Step 2 — Add the Extension(s) to Chrome
 1. Open Chrome and navigate to `chrome://extensions`.
@@ -74,7 +83,10 @@ All four tool suites are aggregated behind a single local Streamable HTTP / SSE 
 
 ---
 
-## Adding Additional MCP Servers (Optional)
-1. Install the server package into `.mcp-runtime\npm` (`npm install --prefix .mcp-runtime\npm <pkg>`) or `.mcp-runtime\venv` (`.\.mcp-runtime\venv\Scripts\pip install <pkg>`).
-2. Append a `DownstreamServerSpec(key=..., prefix=..., command=..., args=[...])` entry inside `load_gateway_config()` in `./local-mcp-gateway/gateway/config.py`.
-3. Restart `local-mcp-gateway\start-gateway.cmd` and click **Reconnect** in the MCP SuperAssistant sidebar.
+## Configuring Suites & Adding Additional MCP Servers (Optional)
+- **Toggling Built-In Suites:** Any downstream suite can be disabled via environment variables before launching `start-gateway.cmd` (`ENABLE_DESKTOP_COMMANDER=0`, `ENABLE_BROWSER_MCP=0`, `ENABLE_PC_CONTROL=0`, `ENABLE_CONTEXT7=0`, `ENABLE_CODEBASE_MEMORY=0`, `ENABLE_SERENA=0`, `ENABLE_MARKITDOWN=0`). Dynamic prompt placeholders (`GET /bridge-config`) automatically adapt to enabled suites.
+- **Optional Context7 API Key:** Context7 works without credentials; set `CONTEXT7_API_KEY` in your environment if you want higher rate limits.
+- **Adding Custom MCP Servers:**
+  1. Install the server package into `.mcp-runtime\npm` (`npm install --prefix .mcp-runtime\npm <pkg>`) or `.mcp-runtime\venv` (`.\.mcp-runtime\venv\Scripts\pip install <pkg>`).
+  2. Append a `DownstreamServerSpec(key=..., prefix=..., command=..., args=[...], excluded_tools=[...])` entry inside `load_gateway_config()` in `./local-mcp-gateway/gateway/config.py`.
+  3. Restart `local-mcp-gateway\start-gateway.cmd` and click **Reconnect** in the MCP SuperAssistant sidebar.

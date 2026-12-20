@@ -1,5 +1,5 @@
 # Project To-Do List (Gemini Enterprise + MCP SuperAssistant)
-Updated: 2026-12-17 | Companion to `about.md`
+Updated: 2026-12-20 | Companion to `about.md`
 
 > Note for AI Maintainers: See `about.md` for architecture, file lookup guide, and build/validator guardrails.
 
@@ -80,3 +80,6 @@ Updated: 2026-12-17 | Companion to `about.md`
 
 - [x] **Optimization 7 (Done 2026-12-17) — Tool-Call Ergonomics, WAF-Safe Reads, Trailing-Whitespace `edit_block`, Isolated Codemode & Process Wait/Alias Improvements**
   - **Done (2026-12-17):** Upgraded `local-mcp-gateway/gateway/native_tools.py` and `start-gateway.cmd` with: (a) `sanitize_triggers=True` on `local_pc_read_file` to neutralize platform input-filter trigger words without stripping code punctuation/operators; (b) unambiguous per-line trailing-whitespace fallback in `local_pc_edit_block`; (c) standalone `# mcp-scratch-prelude` imports, `isolated=True` fresh child-process execution, and automatic Windows `Git\bin` `PATH` propagation in `local_pc_codemode_execute`; and (d) `23.5s` default long-poll wait plus `timeout_ms`/`wait_ms`/`timeout_s` parameter aliases across `local_pc_start_process`, `local_pc_read_process`, and `local_pc_codemode_execute`.
+
+- [x] **Optimization 8 (Done 2026-12-20) — 8-Suite MCP Expansion, Cross-Suite Redundancy Stripping, Isolated Serena LSP Runtime & Deterministic Gateway Middleware**
+  - **Done & Live-Verified (2026-12-20):** Expanded `local-mcp-gateway` (`config.py`, `server.py`, `serena_context.yml`, `bridge_prompt.md`, `setup-runtime.ps1`) with four specialized MCP servers—`@upstash/context7-mcp` (`c7_*`), `codebase-memory-mcp` (`cbm_*`), isolated `serena-agent` (`serena_*` in `.mcp-runtime/venv-serena` with `--agent-interface tools --language-backend LSP` and headless dashboard flags), and `markitdown-mcp` + `markitdown[all]` (`md_*`). Added `DownstreamServerSpec.excluded_tools` catalog pruning across new and existing servers (`33+` duplicate/telemetry tools removed across `dc_*`, `agent360_*`, `cbm_*`, and `serena_*`, yielding `112` orthogonal tools), dash/underscore tool-name alias resolution, deterministic local path/`path=` -> `file:///` normalization for `md_convert_to_markdown`, one-shot `_serena_dirty_files` LSP sync notes after external file edits, and dynamically gated `{{SUITE_ROUTING_HINTS}}` in `bridge_prompt.md`.

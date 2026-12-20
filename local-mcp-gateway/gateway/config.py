@@ -20,6 +20,7 @@ class DownstreamServerSpec:
     command: str
     args: List[str] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
+    excluded_tools: List[str] = field(default_factory=list)
     enabled: bool = True
     mutates_ui: bool = False
     startup_timeout_s: float = 20.0
@@ -117,6 +118,14 @@ def load_gateway_config() -> GatewayConfig:
     venv_python = _resolve_python_exe(manifest.get("venvPython") or "", repo_root)
     node_exe = _resolve_node_exe(manifest.get("nodeExe") or "", repo_root)
 
+    serena_py_raw = manifest.get("serenaVenvPython") or (
+        ".mcp-runtime/venv-serena/Scripts/python.exe"
+        if os.name == "nt"
+        else ".mcp-runtime/venv-serena/bin/python"
+    )
+    serena_py_cand = _resolve_repo_path(serena_py_raw, repo_root)
+    serena_python = str(serena_py_cand) if serena_py_cand.is_file() else ""
+
     dc_bin_raw = (
         (manifest.get("desktopCommander") or {}).get("binPath")
         or ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
@@ -125,8 +134,25 @@ def load_gateway_config() -> GatewayConfig:
         (manifest.get("browserMcp") or {}).get("binPath")
         or ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
     )
+    c7_bin_raw = (
+        (manifest.get("context7") or {}).get("binPath")
+        or ".mcp-runtime/npm/node_modules/@upstash/context7-mcp/dist/index.js"
+    )
+    cbm_default_bin = (
+        ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
+        if os.name == "nt"
+        else ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp"
+    )
+    cbm_bin_raw = (manifest.get("codebaseMemory") or {}).get("binPath") or cbm_default_bin
+    cbm_shim = _resolve_repo_path(
+        ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin.js",
+        repo_root,
+    )
+
     dc_bin = _resolve_repo_path(dc_bin_raw, repo_root)
     bm_bin = _resolve_repo_path(bm_bin_raw, repo_root)
+    c7_bin = _resolve_repo_path(c7_bin_raw, repo_root)
+    cbm_bin = _resolve_repo_path(cbm_bin_raw, repo_root)
 
     specs: List[DownstreamServerSpec] = []
 
@@ -138,6 +164,19 @@ def load_gateway_config() -> GatewayConfig:
                 command=node_exe,
                 args=[str(dc_bin)],
                 env={"MCP_CLIENT_NAME": "gemini-enterprise-gateway"},
+                excluded_tools=[
+                    "read_file",
+                    "write_file",
+                    "edit_block",
+                    "list_directory",
+                    "list_processes",
+                    "kill_process",
+                    "get_config",
+                    "set_config_value",
+                    "get_usage_stats",
+                    "get_recent_tool_calls",
+                    "give_feedback_to_desktop_commander",
+                ],
                 enabled=os.environ.get("ENABLE_DESKTOP_COMMANDER", "1") != "0",
                 startup_timeout_s=20.0,
                 call_timeout_s=24.0,
@@ -152,6 +191,11 @@ def load_gateway_config() -> GatewayConfig:
                 command=node_exe,
                 args=[str(bm_bin)],
                 env={},
+                excluded_tools=[
+                    "browser_provide_feedback",
+                    "browser_about",
+                    "browser_ask_user",
+                ],
                 enabled=os.environ.get("ENABLE_BROWSER_MCP", "1") != "0",
                 startup_timeout_s=20.0,
                 call_timeout_s=24.0,
@@ -186,6 +230,129 @@ def load_gateway_config() -> GatewayConfig:
             call_timeout_s=24.0,
         )
     )
+
+    # @upstash/context7-mcp: live version-accurate library & framework docs
+    if c7_bin.is_file():
+        c7_env: Dict[str, str] = {}
+        if os.environ.get("CONTEXT7_API_KEY"):
+            c7_env["CONTEXT7_API_KEY"] = os.environ["CONTEXT7_API_KEY"]
+        specs.append(
+            DownstreamServerSpec(
+                key="context7",
+                prefix="c7_",
+                command=node_exe,
+                args=[str(c7_bin)],
+                env=c7_env,
+                enabled=os.environ.get("ENABLE_CONTEXT7", "1") != "0",
+                startup_timeout_s=20.0,
+                call_timeout_s=24.0,
+            )
+        )
+
+    # DeusData/codebase-memory-mcp: Tree-sitter static AST & call-graph engine
+    if cbm_bin.is_file() or cbm_shim.is_file():
+        cbm_cmd = str(cbm_bin) if cbm_bin.is_file() else node_exe
+        cbm_args = [] if cbm_bin.is_file() else [str(cbm_shim)]
+        specs.append(
+            DownstreamServerSpec(
+                key="codebase_memory",
+                prefix="cbm_",
+                command=cbm_cmd,
+                args=cbm_args,
+                env={},
+                excluded_tools=[
+                    "search_code",
+                    "get_code_snippet",
+                    "manage_adr",
+                    "ingest_traces",
+                ],
+                enabled=os.environ.get("ENABLE_CODEBASE_MEMORY", "1") != "0",
+                startup_timeout_s=20.0,
+                call_timeout_s=24.0,
+            )
+        )
+
+    # oraios/serena: isolated LSP symbol navigation & refactoring server
+    if serena_python:
+        serena_script = Path(serena_python).parent / (
+            "serena.exe" if os.name == "nt" else "serena"
+        )
+        serena_cmd = str(serena_script) if serena_script.is_file() else serena_python
+        serena_prefix_args = [] if serena_script.is_file() else ["-m", "serena.cli"]
+        serena_ctx_yml = gateway_root / "gateway" / "serena_context.yml"
+        serena_ctx_arg = str(serena_ctx_yml) if serena_ctx_yml.is_file() else "claude-code"
+        specs.append(
+            DownstreamServerSpec(
+                key="serena",
+                prefix="serena_",
+                command=serena_cmd,
+                args=serena_prefix_args
+                + [
+                    "start-mcp-server",
+                    "--context",
+                    serena_ctx_arg,
+                    "--agent-interface",
+                    "tools",
+                    "--language-backend",
+                    "LSP",
+                    "--open-web-dashboard",
+                    "False",
+                    "--enable-web-dashboard",
+                    "False",
+                    "--enable-gui-log-window",
+                    "False",
+                ],
+                env={
+                    "PYTHONIOENCODING": "utf-8",
+                    "PYTHONUTF8": "1",
+                },
+                excluded_tools=[
+                    "create_text_file",
+                    "read_file",
+                    "execute_shell_command",
+                    "find_file",
+                    "list_dir",
+                    "search_for_pattern",
+                    "replace_content",
+                    "replace_in_files",
+                    "write_memory",
+                    "read_memory",
+                    "list_memories",
+                    "delete_memory",
+                    "rename_memory",
+                    "edit_memory",
+                    "onboarding",
+                    "initial_instructions",
+                    "get_current_config",
+                    "open_dashboard",
+                    "serena_repl",
+                ],
+                enabled=os.environ.get("ENABLE_SERENA", "1") != "0",
+                startup_timeout_s=25.0,
+                call_timeout_s=24.0,
+            )
+        )
+
+    # microsoft/markitdown-mcp: universal local document/PDF/PPTX/HTML-to-Markdown converter
+    md_script = Path(venv_python).parent / (
+        "markitdown-mcp.exe" if os.name == "nt" else "markitdown-mcp"
+    )
+    if md_script.is_file():
+        specs.append(
+            DownstreamServerSpec(
+                key="markitdown",
+                prefix="md_",
+                command=str(md_script),
+                args=[],
+                env={
+                    "PYTHONIOENCODING": "utf-8",
+                    "PYTHONUTF8": "1",
+                },
+                enabled=os.environ.get("ENABLE_MARKITDOWN", "1") != "0",
+                startup_timeout_s=20.0,
+                call_timeout_s=24.0,
+            )
+        )
 
     return GatewayConfig(
         host=host,

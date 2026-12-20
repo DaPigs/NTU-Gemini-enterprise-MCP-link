@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -49,6 +50,7 @@ class GatewayHub:
         self._tool_routes: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
         self._route_lock = asyncio.Lock()
         self._serial_exec_lock = asyncio.Lock()
+        self._serena_dirty_files: List[str] = []
         self.sse_sessions: Dict[str, asyncio.Queue[Optional[str]]] = {}
 
     async def startup(self) -> None:
@@ -83,12 +85,15 @@ class GatewayHub:
             for key, client in self.clients.items():
                 if not client.is_running:
                     await client.ensure_started()
+                excluded = set(client.spec.excluded_tools or ())
                 for raw_tool in client.tools_cache:
                     orig_name = str(raw_tool.get("name") or "")
-                    if not orig_name:
+                    if not orig_name or orig_name in excluded:
                         continue
                     prefix = client.spec.prefix
                     exposed_name = orig_name if orig_name.startswith(prefix) else f"{prefix}{orig_name}"
+                    if exposed_name in excluded:
+                        continue
                     if exposed_name in routes:
                         exposed_name = f"{key}_{orig_name}"
                     patched = dict(raw_tool)
@@ -115,6 +120,14 @@ class GatewayHub:
         if not route:
             await self.rebuild_tool_catalog()
             route = self._tool_routes.get(exposed_name)
+            if not route:
+                norm_target = exposed_name.replace("-", "_")
+                for r_exposed, r_val in self._tool_routes.items():
+                    _, r_orig, _ = r_val
+                    if r_exposed.replace("-", "_") == norm_target or r_orig.replace("-", "_") == norm_target:
+                        route = r_val
+                        exposed_name = r_exposed
+                        break
 
         if not route:
             return {
@@ -130,8 +143,31 @@ class GatewayHub:
         target_key, orig_name, clean_def = route
         coerced_args = coerce_arguments(raw_args or {}, clean_def.get("inputSchema"))
 
+        # Deterministic Path -> file:/// URI normalization for MarkItDown
+        if target_key == "markitdown" and orig_name == "convert_to_markdown":
+            if not coerced_args.get("uri"):
+                alt_path = coerced_args.pop("path", None) or coerced_args.pop("file_path", None)
+                if alt_path:
+                    coerced_args["uri"] = alt_path
+            raw_uri = coerced_args.get("uri")
+            if isinstance(raw_uri, str) and raw_uri.strip():
+                u = raw_uri.strip()
+                if not u.lower().startswith(("http://", "https://", "file://", "data:")):
+                    coerced_args["uri"] = Path(os.path.expandvars(u)).expanduser().resolve().as_uri()
+
         if target_key == "native":
             raw_res = await self.native.execute(orig_name, coerced_args)
+            if (
+                isinstance(raw_res, dict)
+                and not raw_res.get("isError")
+                and orig_name in ("local_pc_write_file", "local_pc_edit_block")
+            ):
+                serena_client = self.clients.get("serena")
+                mut_raw = coerced_args.get("path")
+                if serena_client and serena_client.is_running and isinstance(mut_raw, str) and mut_raw.strip():
+                    mut_abs = str(Path(os.path.expandvars(mut_raw)).expanduser().resolve())
+                    if mut_abs not in self._serena_dirty_files:
+                        self._serena_dirty_files.append(mut_abs)
         else:
             client = self.clients.get(target_key)
             if not client:
@@ -141,6 +177,28 @@ class GatewayHub:
                 }
             else:
                 raw_res = await client.call_tool(orig_name, coerced_args)
+                if target_key == "serena" and isinstance(raw_res, dict) and not raw_res.get("isError"):
+                    if orig_name in ("restart_language_server", "activate_project"):
+                        self._serena_dirty_files.clear()
+                    elif self._serena_dirty_files:
+                        max_names = 5
+                        shown = [Path(p).name for p in self._serena_dirty_files[:max_names]]
+                        extra_n = len(self._serena_dirty_files) - len(shown)
+                        if extra_n > 0:
+                            shown.append(f"+{extra_n} more")
+                        self._serena_dirty_files.clear()
+                        note = (
+                            f"\n\n[Gateway LSP Sync Note: External file edit(s) occurred since the last Serena sync "
+                            f"({', '.join(shown)}). If symbol ranges or diagnostics look stale, call serena_restart_language_server.]"
+                        )
+                        content_list = raw_res.get("content")
+                        if isinstance(content_list, list) and content_list and isinstance(content_list[-1], dict) and content_list[-1].get("type") == "text":
+                            content_list[-1] = {
+                                **content_list[-1],
+                                "text": str(content_list[-1].get("text") or "") + note,
+                            }
+                        elif isinstance(content_list, list):
+                            content_list.append({"type": "text", "text": note.lstrip()})
 
         pid_tag = raw_res.pop("_pid_tag", None) if isinstance(raw_res, dict) else None
         return normalize_and_cap_tool_result(
@@ -304,11 +362,31 @@ def _build_bridge_config_payload(cfg: GatewayConfig) -> Dict[str, Any]:
         if bridge_md_path.is_file()
         else ""
     )
+    enabled_map = {spec.key: spec.prefix for spec in cfg.downstream_specs if spec.enabled and spec.prefix}
+    routing_parts: List[str] = []
+    if "context7" in enabled_map:
+        routing_parts.append(f"`{enabled_map['context7']}*` for live library/framework docs")
+    if "codebase_memory" in enabled_map:
+        cbm_p = enabled_map["codebase_memory"]
+        routing_parts.append(f"`{cbm_p}*` for repo-wide AST/call-graph impact (`{cbm_p}index_repository` first)")
+    if "serena" in enabled_map:
+        srn_p = enabled_map["serena"]
+        routing_parts.append(f"`{srn_p}*` for type-aware LSP symbol refactoring (`{srn_p}activate_project` first)")
+    if "markitdown" in enabled_map:
+        routing_parts.append(f"`{enabled_map['markitdown']}*` for converting local PDFs/PPTX/HTML to Markdown")
+
+    suite_routing_hints = (
+        "\n   - **Specialized Suite Routing:** Prefer " + ", ".join(routing_parts) + "."
+        if routing_parts
+        else ""
+    )
+
     if bridge_template:
         bridge_template = (
             bridge_template
             .replace("{{ACTIVE_PREFIXES_INLINE}}", active_inline)
             .replace("{{UI_ACTIONS_CLAUSE}}", ui_actions_clause)
+            .replace("{{SUITE_ROUTING_HINTS}}", suite_routing_hints)
         )
 
     recovery_template = (
@@ -346,10 +424,16 @@ def create_app(config: Optional[GatewayConfig] = None) -> Starlette:
 
     async def health_endpoint(request: Request) -> Response:
         tools = await hub.rebuild_tool_catalog()
+        exposed_counts: Dict[str, int] = {}
+        for r_key, _, _ in hub._tool_routes.values():
+            if r_key != "native":
+                exposed_counts[r_key] = exposed_counts.get(r_key, 0) + 1
         downstream_status = {
             k: {
                 "running": c.is_running,
-                "tool_count": len(c.tools_cache),
+                "tool_count": exposed_counts.get(k, 0),
+                "raw_tool_count": len(c.tools_cache),
+                "excluded_tool_count": max(0, len(c.tools_cache) - exposed_counts.get(k, 0)),
                 "last_error": c.last_error,
             }
             for k, c in hub.clients.items()
