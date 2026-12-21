@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MCP-Recovery · Manual Gateway Relay</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-badge">MR</div>
+        <div>
+          <h1 class="brand-title">MCP-Recovery Manual Relay</h1>
+          <p class="brand-subtitle">Fallback tool-call middleman between Gemini Enterprise and Local MCP Gateway (127.0.0.1:3006)</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="gw-status-pill" class="status-pill">
+          <span class="status-dot"></span>
+          <span id="gw-status-text">Checking Gateway...</span>
+        </span>
+        <button type="button" id="btn-filter-recovery" class="action-btn" title="Append anti-violation recovery prompt bubble">Filter-Recovery Prompt</button>
+        <button type="button" id="btn-refresh" class="action-btn" title="Re-fetch Gateway tools &amp; status">Refresh Gateway</button>
+        <button type="button" id="btn-reset-chat" class="action-btn" title="Clear in-page messages and restore Turn-1 bootstrap">Reset Chat</button>
+      </div>
+    </header>
+
+    <main id="chat-feed" class="chat-feed" aria-live="polite"></main>
+
+    <footer class="composer-bar">
+      <div class="composer-wrap">
+        <textarea id="composer-input" class="composer-input" placeholder="Paste raw/unformatted tool-call output from Gemini Enterprise here (Ctrl+Enter to execute)..."></textarea>
+        <button type="button" id="btn-send" class="send-btn">Execute Calls</button>
+      </div>
+      <div class="composer-hint">
+        <span>Accepts raw XML, unfenced invoke blocks, broken fences, HTML-escaped tags, or JSONL tool calls.</span>
+        <span>Ctrl+Enter to execute · In-page session history only</span>
+      </div>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
