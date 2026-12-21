@@ -27,7 +27,7 @@ A real-time local workstation bridge that connects **Google Gemini Enterprise** 
   - *Note:* These downstream packages are fetched dynamically via `npm` and `pip` into the git-ignored `.mcp-runtime/` folder during local setup and are not redistributed in this repository. All third-party product names, logos, and trademarks remain the property of their respective owners.
 
 ### Repository License Scope
-The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in this repository (`./local-mcp-gateway/`, `./setup-mcp.cmd`, and the Gemini Enterprise extension patches), while bundled third-party directories (`./MCP-SuperAssistant/` and `./MCP-Servers/PC-Control/`) retain their respective upstream MIT copyrights and licenses.
+The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in this repository (`./local-mcp-gateway/`, `./MCP-Recovery/`, `./setup-mcp.cmd`, and the Gemini Enterprise extension patches), while bundled third-party directories (`./MCP-SuperAssistant/` and `./MCP-Servers/PC-Control/`) retain their respective upstream MIT copyrights and licenses.
 
 ---
 
@@ -37,7 +37,8 @@ The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in t
 - **Pre-Built Chrome Extension Included:** `MCP-SuperAssistant/dist` is committed directly in this repository—no `pnpm install` or `pnpm build` required to install.
 - **Full Multi-Tool Automation Loop:** Supports `Auto Execute`, `Auto Insert`, and `Auto Submit` across single and multi-call batches, staging large tool outputs as compact removable omnibar chips (`MCP Instructions`, `Tool result #N`) instead of cluttering the text box.
 - **Unified 3-State HUD & Session Tool Log:** Floating glass status widget (`🌙 idle`, `🔴 working...`, `🟠 tool call...`, `✅ DONE!`) with live tab-title/favicon badges, continuous multi-turn timer, completion chime + desktop notification, and a scrollable 2-level **`🔧 Tools: N`** call inspector.
-- **Zero-Freeze Long-Chat Streaming & Safety Guards:** Buffers active response streams behind a lightweight `Receiving response` progress pill (rendering the complete markdown/code output in a single pass while keeping live thought streams intact), gates completed historical turns so 200+ turn sessions stay lag-free, blocks historical tool calls from re-running on page refresh, and automatically recovers from false-positive platform input-filter blocks.
+- **Zero-Freeze Long-Chat Streaming & Hardened XML/CDATA Parser:** Buffers active response streams behind a lightweight `Receiving response` progress pill (rendering the complete markdown/code output in a single pass while keeping live thought streams intact), gates completed historical turns so 200+ turn sessions stay lag-free, blocks historical tool calls from re-running on page refresh, parses chained/nested `CDATA` and JSONL-keyword payloads without dropping `Run` buttons, and automatically recovers from false-positive platform input-filter blocks.
+- **Standby Manual Relay Web App (`./MCP-Recovery`):** Includes a bright-themed single-page Flask relay (`http://127.0.0.1:3007`, launched via `MCP-Recovery\start-recovery.cmd`) that generates Turn-1 bridge bootstrap prompts, parses messy pasted XML/CDATA/JSONL tool calls, executes multi-call batches against `localhost:3006`, and formats ready-to-paste results whenever upstream Gemini Enterprise UI updates temporarily break browser extension DOM hooks.
 
 ### Included MCP Servers & Tool Suites
 All eight tool suites (`112` curated tools after cross-suite redundancy and telemetry stripping) are aggregated behind a single local Streamable HTTP / SSE gateway (`local-mcp-gateway`) with hot-reloadable `/bridge-config` prompt templates, a `512 KB` (`10,000`-line) output cap, and automatic spillover logging to `.mcp-runtime/logs/`:
@@ -65,7 +66,7 @@ All eight tool suites (`112` curated tools after cross-suite redundancy and tele
 ### Step 1 — Run the One-Click Runtime & MCP Server Installer
 1. Clone or download this repository to any folder on your PC.
 2. Double-click **`setup-mcp.cmd`** in the project root *(or run `.\setup-mcp.cmd` in PowerShell / Command Prompt)*.
-   - Creates `.mcp-runtime/venv` and installs the Gateway packages, `markitdown-mcp` + `markitdown[all]` (`md_*`), and bundled `PC-Control` (`pcc_*`).
+   - Creates `.mcp-runtime/venv` and installs the Gateway packages, `flask` (for `MCP-Recovery`), `markitdown-mcp` + `markitdown[all]` (`md_*`), and bundled `PC-Control` (`pcc_*`).
    - Creates an isolated `.mcp-runtime/venv-serena` environment and installs `serena-agent` (`serena_*`) so its pinned dependencies never conflict with the main gateway runtime.
    - Installs `@wonderwhy-er/desktop-commander` (`dc_*`), `@agent360/browser-mcp` (`agent360_*`), `@upstash/context7-mcp` (`c7_*`), and `codebase-memory-mcp` (`cbm_*`) into `.mcp-runtime/npm`.
    - Generates `.mcp-runtime/runtime-manifest.json` using portable repo-relative paths and verifies that all 7 downstream MCP servers resolve cleanly.
@@ -80,6 +81,12 @@ All eight tool suites (`112` curated tools after cross-suite redundancy and tele
 1. Double-click **`local-mcp-gateway\start-gateway.cmd`** *(keep this terminal window open while using local tools)*.
 2. Open **Gemini Enterprise** (`https://vertexaisearch.cloud.google.com`).
 3. Open the **MCP SuperAssistant** right sidebar (or click the **MCP** pill in the prompt bar), set the connection type to **Streamable HTTP** with URL **`http://localhost:3006/mcp`**, and click **Connect**.
+
+### Emergency Manual Relay (`MCP-Recovery` — Optional Fallback)
+If a Google Gemini Enterprise frontend update ever breaks the Chrome extension's Shadow-DOM selectors before an extension patch is applied:
+1. Keep `local-mcp-gateway\start-gateway.cmd` running on `http://127.0.0.1:3006`.
+2. Double-click **`MCP-Recovery\start-recovery.cmd`** and open **`http://127.0.0.1:3007`** in your browser.
+3. Use **Copy Turn-1 Bootstrap** to start a chat, then paste raw assistant tool-call outputs into the relay box to execute tools against `localhost:3006` and copy formatted results back into Gemini Enterprise. See [`./MCP-Recovery/recovery.md`](./MCP-Recovery/recovery.md) for full architecture and usage details.
 
 ---
 

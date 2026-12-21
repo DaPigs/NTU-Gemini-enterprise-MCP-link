@@ -1,6 +1,147 @@
 import { CONFIG } from '../core/config';
 import type { Parameter, PartialParameterState } from '../core/types';
+import { findStructuralCdataEnd } from './functionParser';
 import { extractJSONParameters } from './jsonFunctionParser';
+
+const CDATA_START = '<![CDATA[';
+const CDATA_END = ']]' + '>';
+const SPLIT_CDATA_JOINER = ']]' + '><![CDATA[';
+
+const extractXmlParamAttr = (attrText: string, attrName: 'name' | 'type'): string | undefined => {
+  const re =
+    attrName === 'name'
+      ? /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+      : /\btype\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+  const match = attrText.match(re);
+  if (!match) return undefined;
+  const [, dq, sq] = match;
+  return dq ?? sq ?? undefined;
+};
+
+export const unwrapStructuralCdata = (rawBody: string): { value: string; hasCdata: boolean } => {
+  const trimmed = rawBody.trim();
+  if (trimmed.startsWith(CDATA_START) && trimmed.endsWith(CDATA_END)) {
+    const inner = trimmed.slice(CDATA_START.length, trimmed.length - CDATA_END.length);
+    return {
+      value: inner.split(SPLIT_CDATA_JOINER).join(''),
+      hasCdata: true,
+    };
+  }
+  return { value: rawBody, hasCdata: false };
+};
+
+export const scanStructuralXmlParameters = (
+  xmlFragment: string,
+): Array<{ name: string; type?: string; value: string; hasCdata?: boolean }> | null => {
+  let pos = 0;
+  const out: Array<{ name: string; type?: string; value: string; hasCdata?: boolean }> = [];
+
+  while (pos < xmlFragment.length) {
+    const lt = xmlFragment.indexOf('<', pos);
+    if (lt === -1) break;
+
+    if (xmlFragment.startsWith(CDATA_START, lt)) {
+      pos = findStructuralCdataEnd(xmlFragment, lt);
+      continue;
+    }
+    if (xmlFragment.startsWith('<!--', lt)) {
+      const commentEnd = xmlFragment.indexOf('-->', lt + 4);
+      pos = commentEnd === -1 ? xmlFragment.length : commentEnd + 3;
+      continue;
+    }
+
+    if (
+      xmlFragment.startsWith('<parameter', lt) &&
+      lt + 10 < xmlFragment.length &&
+      /[\s>]/.test(xmlFragment.charAt(lt + 10))
+    ) {
+      const openEnd = xmlFragment.indexOf('>', lt + 10);
+      if (openEnd === -1) return null;
+
+      const attrText = xmlFragment.slice(lt + 10, openEnd);
+      const paramName = extractXmlParamAttr(attrText, 'name');
+      const paramType = extractXmlParamAttr(attrText, 'type');
+
+      if (attrText.trimEnd().endsWith('/')) {
+        if (paramName) {
+          out.push({ name: paramName, type: paramType, value: '', hasCdata: false });
+        }
+        pos = openEnd + 1;
+        continue;
+      }
+
+      const bodyStart = openEnd + 1;
+      let cursor = bodyStart;
+      let nestLevel = 1;
+      let bodyEnd = -1;
+      let afterClose = -1;
+
+      while (cursor < xmlFragment.length) {
+        const innerLt = xmlFragment.indexOf('<', cursor);
+        if (innerLt === -1) break;
+
+        if (xmlFragment.startsWith(CDATA_START, innerLt)) {
+          cursor = findStructuralCdataEnd(xmlFragment, innerLt);
+          continue;
+        }
+        if (xmlFragment.startsWith('<!--', innerLt)) {
+          const cEnd = xmlFragment.indexOf('-->', innerLt + 4);
+          cursor = cEnd === -1 ? xmlFragment.length : cEnd + 3;
+          continue;
+        }
+        if (
+          xmlFragment.startsWith('<parameter', innerLt) &&
+          innerLt + 10 < xmlFragment.length &&
+          /[\s>]/.test(xmlFragment.charAt(innerLt + 10))
+        ) {
+          const nestedGt = xmlFragment.indexOf('>', innerLt + 10);
+          if (nestedGt === -1) return null;
+          if (!xmlFragment.slice(innerLt + 10, nestedGt).trimEnd().endsWith('/')) {
+            nestLevel++;
+          }
+          cursor = nestedGt + 1;
+          continue;
+        }
+        if (
+          xmlFragment.startsWith('</parameter', innerLt) &&
+          innerLt + 11 < xmlFragment.length &&
+          /[\s>]/.test(xmlFragment.charAt(innerLt + 11))
+        ) {
+          const closeGt = xmlFragment.indexOf('>', innerLt + 11);
+          if (closeGt === -1) return null;
+          nestLevel--;
+          if (nestLevel === 0) {
+            bodyEnd = innerLt;
+            afterClose = closeGt + 1;
+            break;
+          }
+          cursor = closeGt + 1;
+          continue;
+        }
+        cursor = innerLt + 1;
+      }
+
+      if (bodyEnd === -1) return null;
+
+      if (paramName) {
+        const rawBody = xmlFragment.slice(bodyStart, bodyEnd);
+        const unwrapped = unwrapStructuralCdata(rawBody);
+        out.push({
+          name: paramName,
+          type: paramType,
+          value: unwrapped.value,
+          hasCdata: unwrapped.hasCdata,
+        });
+      }
+      pos = afterClose;
+      continue;
+    }
+
+    pos = lt + 1;
+  }
+
+  return out;
+};
 
 
 /**
@@ -16,8 +157,7 @@ import { extractJSONParameters } from './jsonFunctionParser';
  */
 export const parseXmlParametersWithDomParser = (
   xmlFragment: string,
-): Array<{ name: string; type?: string; value: string }> | null => {
-  if (typeof DOMParser === 'undefined') return null;
+): Array<{ name: string; type?: string; value: string; hasCdata?: boolean }> | null => {
   if (!xmlFragment.includes('</parameter>')) return null;
 
   // Strip illegal XML 1.0 control chars except TAB (0x09), LF (0x0A), CR (0x0D)
@@ -38,7 +178,10 @@ export const parseXmlParametersWithDomParser = (
     return null; // Incomplete invoke block (still streaming) -> let streaming parser handle it
   }
 
-  const tryParse = (xmlStr: string): Array<{ name: string; type?: string; value: string }> | null => {
+  const tryParse = (
+    xmlStr: string,
+  ): Array<{ name: string; type?: string; value: string; hasCdata?: boolean }> | null => {
+    if (typeof DOMParser === 'undefined') return null;
     try {
       const doc = new DOMParser().parseFromString(xmlStr, 'application/xml');
       if (doc.getElementsByTagName('parsererror').length > 0) {
@@ -51,6 +194,7 @@ export const parseXmlParametersWithDomParser = (
           name: node.getAttribute('name') || '',
           type: node.getAttribute('type') || undefined,
           value: node.textContent ?? '',
+          hasCdata: Array.from(node.childNodes).some(cn => cn.nodeType === 4),
         }))
         .filter(p => p.name.length > 0);
     } catch {
@@ -62,22 +206,9 @@ export const parseXmlParametersWithDomParser = (
   const stage1 = tryParse(xmlCandidate);
   if (stage1 !== null) return stage1;
 
-  // Stage 2: Repair unescaped `&` / `<` outside CDATA by auto-wrapping plain <parameter> bodies in CDATA
-  const repaired = xmlCandidate.replace(
-    /<parameter\b([^>]*)>([\s\S]*?)<\/parameter>/g,
-    (full, attrs, inner: string) => {
-      const trimmedInner = inner.trim();
-      if (trimmedInner.startsWith('<![CDATA[') && trimmedInner.endsWith(']]>')) {
-        const cdataBody = trimmedInner.slice(9, -3);
-        const safeBody = cdataBody.replace(/]]>/g, ']]]]><![CDATA[>');
-        return `<parameter${attrs}><![CDATA[${safeBody}]]></parameter>`;
-      }
-      if (inner.includes('<![CDATA[')) return full;
-      const safeCdata = inner.replace(/]]>/g, ']]]]><![CDATA[>');
-      return `<parameter${attrs}><![CDATA[${safeCdata}]]></parameter>`;
-    },
-  );
-  return tryParse(repaired);
+  // Stage 2: Structural CDATA-aware scanner (handles unsplit CDATA terminators,
+  // unescaped `&`/`<` outside CDATA, and literal `</parameter>` inside code strings)
+  return scanStructuralXmlParameters(xmlCandidate);
 };
 
 // State storage for streaming parameters
@@ -220,23 +351,24 @@ export const extractParameters = (content: string, blockId: string | null = null
       continue;
     }
 
-    // Find the matching closing tag, handling nested parameters
+    // Find the matching closing tag, skipping CDATA blocks and handling nested parameters
     let endPos = startPos;
     let nestLevel = 1;
     let foundEnd = false;
 
-    // More robust tag matching algorithm
     for (let i = startPos; i < content.length; i++) {
+      if (content.startsWith(CDATA_START, i)) {
+        i = findStructuralCdataEnd(content, i) - 1;
+        continue;
+      }
       // Check for another opening parameter tag
       if (i + 10 < content.length && content.substring(i, i + 10) === '<parameter') {
-        // Only increment if it's actually a tag and not part of a string
-        // Look for whitespace or '>' after the tag name to confirm it's a tag
         if (content.charAt(i + 10) === ' ' || content.charAt(i + 10) === '>') {
           nestLevel++;
         }
       }
       // Check for closing parameter tag
-      else if (i + 12 < content.length && content.substring(i, i + 12) === '</parameter>') {
+      else if (i + 12 <= content.length && content.substring(i, i + 12) === '</parameter>') {
         nestLevel--;
         if (nestLevel === 0) {
           endPos = i;
@@ -249,7 +381,8 @@ export const extractParameters = (content: string, blockId: string | null = null
 
     if (foundEnd) {
       // Complete parameter with both start and end tags
-      const paramValue = content.substring(startPos, endPos);
+      const rawParamValue = content.substring(startPos, endPos);
+      const paramValue = unwrapStructuralCdata(rawParamValue).value;
       if (blockId && paramValue.length > CONFIG.largeContentThreshold) {
         streamingContentLengths.set(`${blockId}-${paramName}`, paramValue.length);
       }
@@ -259,6 +392,7 @@ export const extractParameters = (content: string, blockId: string | null = null
         isComplete: true,
       });
       lastIndex = endPos + 12; // Move past the closing tag
+      regex.lastIndex = lastIndex;
     } else {
       // Parameter with start tag but no end tag (still streaming)
       const partialValue = content.substring(startPos);
@@ -294,6 +428,10 @@ export const extractParameters = (content: string, blockId: string | null = null
           isStreaming: true,
           originalContent: partialValue,
         });
+      }
+
+      if (partialValue.trimStart().startsWith(CDATA_START)) {
+        break;
       }
     }
   }

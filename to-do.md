@@ -1,5 +1,5 @@
 # Project To-Do List (Gemini Enterprise + MCP SuperAssistant)
-Updated: 2026-12-20 | Companion to `about.md`
+Updated: 2026-12-21 | Companion to `about.md`
 
 > Note for AI Maintainers: See `about.md` for architecture, file lookup guide, and build/validator guardrails.
 
@@ -52,6 +52,9 @@ Updated: 2026-12-20 | Companion to `about.md`
 - [x] **Bug M (Fixed 2026-12-17) — Auto-Execute Intermittently Skipped on Repeated/Polling Tool Calls & Post-Stream DOM Swaps**
   - **Done (2026-12-17):** Diagnosed via live DevTools state dump (`mcp_url_based_function_history` + `block-1797505077577-di20aip`) and fixed all three auto-execute drop paths across `functionBlock.ts` and `gemini-enterprise-hud.ts`: (1) scoped Gemini Enterprise auto-execution deduplication to the enclosing `<ucs-summary>` turn (`WeakMap` `turnScheduledKeys` / `turnExecutedKeys`) instead of session-wide URL history so legitimate repeat calls (`local_pc_read_process` polling, repeated `pnpm build` / `git status` / `local_pc_read_file` with `call_id="1"`) execute reliably every turn while preserving historical/refresh suppression (`canAutoExecuteBlock`); (2) added `.isConnected` checks on `renderedFunctionBlocks`, deferred `markFunctionExecuted` until actual button enqueue, and reversed `findReplacementBlock()` to search newest-first within the active turn while skipping already-running/completed cards; and (3) added `Ctrl+Enter` / `Cmd+Enter` and suggested-question chip submission triggers in `GeminiEnterpriseHud`.
 
+- [x] **Bug N (Fixed 2026-12-21) — Missing `Run` Button on XML Tool Cards Mentioning JSONL Keywords & Structural CDATA/Fence Hardening**
+  - **Done & Verified (2026-12-21):** Fixed four parser/renderer edge cases across `MCP-SuperAssistant` (`components.ts`, `functionParser.ts`, `parameterParser.ts`, `streamObserver.ts`) and rebuilt `MCP-SuperAssistant/dist`: (1) added `!isXmlToolBlock` guard in `components.ts` (`extractFunctionName()`) so XML `<function_calls>` cards whose `CDATA` payloads mention JSONL start keys no longer return `null` and skip rendering `.execute-button`; (2) added `findStructuralCdataEnd()` (`functionParser.ts`) and `scanStructuralXmlParameters()` / `unwrapStructuralCdata()` (`parameterParser.ts`) plus Stage-3 `CDATA` skipping, `regex.lastIndex` advance, and unclosed-`CDATA` stream break so split `CDATA` chains, unsplit terminators, and inner `</parameter>` docstrings never truncate code or create phantom parameter rows; (3) gated `hasIncompleteJSON` on `isJSON` in `streamObserver.ts`; and (4) added the Rule 5 no-literal-triple-backtick guardrail in `local-mcp-gateway/gateway/bridge_prompt.md` to prevent `<ucs-fast-markdown>` fence-splitting.
+
 ---
 
 ## 2. Performance Optimizations & Architecture Questions
@@ -83,3 +86,6 @@ Updated: 2026-12-20 | Companion to `about.md`
 
 - [x] **Optimization 8 (Done 2026-12-20) — 8-Suite MCP Expansion, Cross-Suite Redundancy Stripping, Isolated Serena LSP Runtime & Deterministic Gateway Middleware**
   - **Done & Live-Verified (2026-12-20):** Expanded `local-mcp-gateway` (`config.py`, `server.py`, `serena_context.yml`, `bridge_prompt.md`, `setup-runtime.ps1`) with four specialized MCP servers—`@upstash/context7-mcp` (`c7_*`), `codebase-memory-mcp` (`cbm_*`), isolated `serena-agent` (`serena_*` in `.mcp-runtime/venv-serena` with `--agent-interface tools --language-backend LSP` and headless dashboard flags), and `markitdown-mcp` + `markitdown[all]` (`md_*`). Added `DownstreamServerSpec.excluded_tools` catalog pruning across new and existing servers (`33+` duplicate/telemetry tools removed across `dc_*`, `agent360_*`, `cbm_*`, and `serena_*`, yielding `112` orthogonal tools), dash/underscore tool-name alias resolution, deterministic local path/`path=` -> `file:///` normalization for `md_convert_to_markdown`, one-shot `_serena_dirty_files` LSP sync notes after external file edits, and dynamically gated `{{SUITE_ROUTING_HINTS}}` in `bridge_prompt.md`.
+
+- [x] **Optimization 9 (Done 2026-12-21) — Standalone Manual Fallback Relay Web App (`MCP-Recovery`)**
+  - **Done & Verified (2026-12-21):** Built `./MCP-Recovery` (`app.py`, `parser.py`, `gateway_client.py`, `templates/index.html`, `static/app.js`, `static/styles.css`, `start-recovery.cmd`, and `recovery.md`) running on `http://127.0.0.1:3007` and persisted `flask` in `local-mcp-gateway/setup-runtime.ps1`. Provides one-click Turn-1 bridge bootstrap generation (`compact` / `full`), resilient parsing of raw/unformatted XML/CDATA/HTML-escaped/JSONL tool calls, local `get_tool_schema` & `tool_lookup` meta-tool resolution, sequential multi-call execution against `http://127.0.0.1:3006/mcp`, and ready-to-paste `<function_result>` formatting when upstream Gemini Enterprise DOM updates break extension hooks.

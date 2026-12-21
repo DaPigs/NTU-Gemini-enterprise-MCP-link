@@ -70,8 +70,8 @@ if (-not $VerifyOnly) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip inside .mcp-runtime/venv" }
 
     $PcControlPath = Join-Path $RepoRoot "MCP-Servers\PC-Control"
-    & $VenvPython -m pip install uvicorn starlette mcp openpyxl python-docx markitdown-mcp "markitdown[all]" -e $PcControlPath
-    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python gateway, MarkItDown, or PC-Control dependencies" }
+    & $VenvPython -m pip install uvicorn starlette flask mcp openpyxl python-docx markitdown-mcp "markitdown[all]" -e $PcControlPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python gateway, Flask, MarkItDown, or PC-Control dependencies" }
 
     Write-Host "`n[4/6] Installing isolated Serena LSP MCP server (.mcp-runtime/venv-serena)..." -ForegroundColor Cyan
     & $SerenaPython -m pip install --upgrade pip

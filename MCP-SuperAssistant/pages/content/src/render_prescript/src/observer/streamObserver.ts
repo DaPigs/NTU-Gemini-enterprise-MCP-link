@@ -327,9 +327,9 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
 
     // Check for incomplete JSON — count starts vs ends so a stalled SECOND call is
     // still detected once the first call's function_call_end already exists.
-    const jsonStarts = (currentContent.match(/function_call_start/g) || []).length;
-    const jsonEnds = (currentContent.match(/function_call_end/g) || []).length;
-    const hasIncompleteJSON = jsonStarts > jsonEnds;
+    const jsonStarts = isJSON ? (currentContent.match(/function_call_start/g) || []).length : 0;
+    const jsonEnds = isJSON ? (currentContent.match(/function_call_end/g) || []).length : 0;
+    const hasIncompleteJSON = isJSON && jsonStarts > jsonEnds;
 
     // Detect incomplete tags (XML or JSON)
     if (hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON) {

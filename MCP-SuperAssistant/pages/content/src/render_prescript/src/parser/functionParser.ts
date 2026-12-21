@@ -3,18 +3,25 @@ import { extractLanguageTag } from './languageParser';
 import { containsJSONFunctionCalls, extractJSONFunctionInfo } from './jsonFunctionParser';
 
 const CDATA_START = '<![CDATA[';
-const CDATA_END = ']]>';
-const STRUCTURAL_CDATA_CLOSE_RE = /\]\]>(?=\s*<\/(?:parameter|description|invoke|function_calls)\b)/g;
+const CDATA_END = ']]' + '>';
+const STRUCTURAL_CDATA_CLOSE_RE = /\]\]\x3e(?=<!\[CDATA\[|\s*<\/(?:parameter|description|invoke|function_calls)\b)/g;
 
-const findCdataEnd = (content: string, cdataStart: number): number => {
-  const bodyStart = cdataStart + CDATA_START.length;
-  STRUCTURAL_CDATA_CLOSE_RE.lastIndex = bodyStart;
-  const match = STRUCTURAL_CDATA_CLOSE_RE.exec(content);
-  if (match) {
-    return match.index + CDATA_END.length;
+export const findStructuralCdataEnd = (content: string, cdataStart: number): number => {
+  let cursor = cdataStart;
+  while (cursor < content.length && content.startsWith(CDATA_START, cursor)) {
+    const bodyStart = cursor + CDATA_START.length;
+    STRUCTURAL_CDATA_CLOSE_RE.lastIndex = bodyStart;
+    const match = STRUCTURAL_CDATA_CLOSE_RE.exec(content);
+    if (!match) {
+      return content.length;
+    }
+    cursor = match.index + CDATA_END.length;
   }
-  return content.length;
+  return cursor;
 };
+
+const findCdataEnd = (content: string, cdataStart: number): number =>
+  findStructuralCdataEnd(content, cdataStart);
 
 const extractInvokeAttr = (attrText: string, attrName: 'name' | 'call_id'): string | null => {
   const re =

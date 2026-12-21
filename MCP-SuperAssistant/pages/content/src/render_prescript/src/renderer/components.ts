@@ -562,8 +562,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
  * @returns The function name or null if not found
  */
 const extractFunctionName = (rawContent: string): string | null => {
-  // Check for JSON format first
-  const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call_start');
+  // Check for JSON format first (never misclassify XML tool blocks whose CDATA mentions JSONL keys)
+  const isXmlToolBlock = /^\s*(?:\x60{3}[a-zA-Z0-9_-]*\s*)?<(?:function_calls|invoke)\b/i.test(rawContent);
+  const isJSON = !isXmlToolBlock && rawContent.includes('"type"') && rawContent.includes('function_call_start');
 
   if (isJSON) {
     // Extract from JSON format
@@ -653,7 +654,7 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
   if (domParsed && domParsed.length > 0) {
     for (const entry of domParsed) {
       const explicitType = entry.type || '';
-      const hasCdata = rawContent.includes('<![CDATA[');
+      const hasCdata = entry.hasCdata ?? rawContent.includes('<![CDATA[');
       parameters[entry.name] = coerceExtractedParamValue(entry.name, explicitType, entry.value, hasCdata);
     }
     return parameters;
