@@ -250,7 +250,15 @@ class GatewayHub:
             if method == "tools/call":
                 tool_name = str(params.get("name") or "")
                 tool_args = params.get("arguments") or {}
-                if tool_name == "local_pc_codemode_execute":
+                concurrent_native = {
+                    "local_pc_codemode_execute",
+                    "local_pc_run_until_complete",
+                    "local_pc_start_process",
+                    "local_pc_read_process",
+                    "local_pc_terminate_process",
+                    "local_pc_list_processes",
+                }
+                if tool_name in concurrent_native:
                     result = await self.call_tool(tool_name, tool_args)
                 else:
                     async with self._serial_exec_lock:

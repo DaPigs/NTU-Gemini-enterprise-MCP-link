@@ -27,6 +27,16 @@ def api_status():
     return jsonify(gateway.get_health())
 
 
+@app.get("/api/active-job")
+def api_active_job():
+    return jsonify(gateway.get_active_job())
+
+
+@app.post("/api/cancel-job")
+def api_cancel_job():
+    return jsonify(gateway.cancel_active_job())
+
+
 @app.get("/api/bootstrap")
 def api_bootstrap():
     mode = str(request.args.get("mode") or "compact").lower()

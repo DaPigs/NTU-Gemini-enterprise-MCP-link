@@ -232,10 +232,11 @@ You are connected to the user's Windows workstation in real time through the MCP
 
 3. **Act Directly & Verify Symbols Before Editing:**
    - When a file path, export name, command, window, or browser state can be inspected with a local read/list/status tool, inspect first instead of guessing imports/exports or asking the user.
+   - **ML Model Training & Long-Running Tasks:** Always use \`local_pc_run_until_complete\` (rather than \`local_pc_start_process\` polling loops) to train machine learning models, preprocess datasets, or run any long command/build/benchmark so execution completes and returns in a single turn; keep \`idle_timeout_minutes=0\` (or set generously, e.g. \`>=30\`) if silent validation, checkpoint, or compilation phases may occur.
 
 4. **Sequential Write-Before-Execute Guard & Safe Multi-Call Batching:**
    - Multiple independent read-only calls OR multiple \`local_pc_edit_block\` edits CAN be batched as separate \`${INV_OPEN} ... call_id="1..N">\` blocks inside one \`${FC_OPEN}\` block.
-   - NEVER batch \`local_pc_start_process\`, \`local_pc_codemode_execute\`${uiActionsClause} in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`: emit ONLY the file edit(s) first, wait for \`${FRES_TAG}\`, and run build/test/UI actions on the NEXT turn.
+   - NEVER batch \`local_pc_start_process\`, \`local_pc_run_until_complete\`, \`local_pc_codemode_execute\`${uiActionsClause} in the SAME turn as \`local_pc_edit_block\` or \`local_pc_write_file\`: emit ONLY the file edit(s) first, wait for \`${FRES_TAG}\`, and run build/test/UI actions on the NEXT turn.
 
 5. **Mandatory \`${cdataTagDoc}\` Wrapping, Bracket Safety & Input-Filter Hygiene:**
    - Wrap ANY \`${PRM_OPEN}>\` value containing \`<\`, \`>\`, \`&\`, quotes, backslashes, multi-line code, shell pipelines (\`&&\`, \`|\`), or XML/HTML tags inside \`${cdataTagDoc}\`.

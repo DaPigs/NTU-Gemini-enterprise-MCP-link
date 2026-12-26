@@ -1,5 +1,5 @@
 # Project To-Do List (Gemini Enterprise + MCP SuperAssistant)
-Updated: 2026-12-21 | Companion to `about.md`
+Updated: 2026-12-27 | Companion to `about.md`
 
 > Note for AI Maintainers: See `about.md` for architecture, file lookup guide, and build/validator guardrails.
 
@@ -89,3 +89,6 @@ Updated: 2026-12-21 | Companion to `about.md`
 
 - [x] **Optimization 9 (Done 2026-12-21) — Standalone Manual Fallback Relay Web App (`MCP-Recovery`)**
   - **Done & Verified (2026-12-21):** Built `./MCP-Recovery` (`app.py`, `parser.py`, `gateway_client.py`, `templates/index.html`, `static/app.js`, `static/styles.css`, `start-recovery.cmd`, and `recovery.md`) running on `http://127.0.0.1:3007` and persisted `flask` in `local-mcp-gateway/setup-runtime.ps1`. Provides one-click Turn-1 bridge bootstrap generation (`compact` / `full`), resilient parsing of raw/unformatted XML/CDATA/HTML-escaped/JSONL tool calls, local `get_tool_schema` & `tool_lookup` meta-tool resolution, sequential multi-call execution against `http://127.0.0.1:3006/mcp`, and ready-to-paste `<function_result>` formatting when upstream Gemini Enterprise DOM updates break extension hooks.
+
+- [x] **Optimization 10 (Done 2026-12-27) — Single-Turn ML Training & Long-Running Process Engine (`local_pc_run_until_complete`)**
+  - **Done & Live-Verified (2026-12-27):** Implemented `local_pc_run_until_complete` across `local-mcp-gateway` (`native_tools.py`, `server.py`, `bridge_prompt.md`), `MCP-SuperAssistant` (`core/mcp-client.ts`, `renderer/components.ts`, `gemini_enterprise.ts`, rebuilt into `dist/`), and `MCP-Recovery` (`gateway_client.py`, `app.py`, `static/app.js`, `static/styles.css`): (a) bypasses `45s` Chrome MV3 `contextBridge` timeouts and duplicate-spawn retries via idempotent `4s` (`3s` in Recovery) `_action` (`start` / `poll` / `cancel`) heartbeat polling with auto-wake reconnect retry; (b) scopes `PYTHONUNBUFFERED=1` to `local_pc_run_until_complete` and switches stdout pipe reads to `read1(4096)` so single-line Python logs flush immediately without `-u`; (c) streams raw bytes to `.mcp-runtime/logs/job_<pid>_<ts>.log` in `O(1)` RAM while collapsing `\r`/`tqdm` overwrites in the `<= 512 KB` summary; (d) supports unlimited runtime by default (`timeout_minutes=0`) plus optional `timeout_minutes` and `idle_timeout_minutes` watchdogs (with silent-validation guidance in Rule 3 & schema); and (e) renders live ticking elapsed time, byte count, `Latest:` output line, and an interactive **Cancel (Terminate Process)** button in both the extension card and `MCP-Recovery` (live-verified on a 100s, 200-tick single-turn run).

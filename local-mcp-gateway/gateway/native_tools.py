@@ -12,11 +12,14 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 from .config import GatewayConfig
+
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 @dataclass
@@ -30,6 +33,13 @@ class ManagedProcess:
     read_cursor: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     done_event: threading.Event = field(default_factory=threading.Event)
+    log_path: Optional[Path] = None
+    total_bytes: int = 0
+    last_output_at: float = 0.0
+    latest_line: str = ""
+    timeout_s: float = 0.0
+    idle_timeout_s: float = 0.0
+    abort_reason: Optional[str] = None
 
 
 class NativeToolRegistry:
@@ -219,6 +229,40 @@ class NativeToolRegistry:
                 },
             },
             {
+                "name": "local_pc_run_until_complete",
+                "description": (
+                    "Run a local terminal/PowerShell command and wait until it completely finishes before returning "
+                    "(single-turn execution with no 25s cutoff). Use this tool to train machine learning models, "
+                    "preprocess datasets, run full test/benchmark suites, or execute any long-running task. "
+                    "Streams full raw output to .mcp-runtime/logs/ and collapses tqdm/\\r progress-bar overwrites "
+                    "in the returned summary."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Command to execute and wait until completion (PowerShell on Windows).",
+                        },
+                        "cwd": {"type": "string", "description": "Working directory (optional)."},
+                        "timeout_minutes": {
+                            "type": "number",
+                            "description": "Maximum total wall-clock runtime in minutes (default 0 = unlimited).",
+                        },
+                        "idle_timeout_minutes": {
+                            "type": "number",
+                            "description": (
+                                "Optional stall/hang guard in minutes (default 0 = disabled). Terminates the process "
+                                "tree if stdout/stderr produces zero output for this duration (catches hung [y/N] "
+                                "prompts or deadlocked DataLoaders). Keep at 0 (or set generously, e.g. >=30) if "
+                                "silent validation, checkpoint, or compilation phases may occur."
+                            ),
+                        },
+                    },
+                    "required": ["command"],
+                },
+            },
+            {
                 "name": "local_pc_read_process",
                 "description": "Long-poll new stdout/stderr output from a background process started by local_pc_start_process.",
                 "inputSchema": {
@@ -321,6 +365,8 @@ class NativeToolRegistry:
                 return await asyncio.to_thread(self._docx_edit, args)
             if name == "local_pc_start_process":
                 return await self._start_process(args)
+            if name == "local_pc_run_until_complete":
+                return await self._run_until_complete(args)
             if name == "local_pc_read_process":
                 return await self._read_process(args)
             if name == "local_pc_terminate_process":
@@ -692,9 +738,10 @@ class NativeToolRegistry:
 
         def reader() -> None:
             assert popen.stdout is not None
+            read_chunk = getattr(popen.stdout, "read1", popen.stdout.read)
             try:
                 while True:
-                    chunk = popen.stdout.read(4096)
+                    chunk = read_chunk(4096)
                     if not chunk:
                         break
                     with mp.lock:
@@ -751,20 +798,299 @@ class NativeToolRegistry:
         status = f"COMPLETED | exit_code={mp.popen.returncode}" if mp.done_event.is_set() else "RUNNING"
         return self._ok(f"[{status} | pid={pid} | elapsed={elapsed:.2f}s]\n{out_text}", pid_tag=pid)
 
-    def _terminate_process(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        pid = int(args["pid"])
-        with self._proc_lock:
-            mp = self._processes.get(pid)
-
+    @staticmethod
+    def _kill_pid_tree(pid: int, popen_obj: Optional[subprocess.Popen[bytes]] = None) -> None:
         if os.name == "nt":
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 capture_output=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
-        elif mp and mp.popen.poll() is None:
-            mp.popen.kill()
+        elif popen_obj is not None and popen_obj.poll() is None:
+            popen_obj.kill()
 
+    @staticmethod
+    def _fmt_elapsed(seconds: float) -> str:
+        s = max(0.0, float(seconds))
+        if s < 60.0:
+            return f"{s:.2f}s"
+        mins, rem_s = divmod(int(round(s)), 60)
+        if mins < 60:
+            return f"{mins}m {rem_s:02d}s"
+        hrs, rem_m = divmod(mins, 60)
+        return f"{hrs}h {rem_m:02d}m {rem_s:02d}s"
+
+    @staticmethod
+    def _extract_latest_line(chunk_text: str, prev_latest: str) -> str:
+        cleaned = _ANSI_CSI_RE.sub("", chunk_text)
+        parts = [seg.strip() for seg in re.split(r"[\r\n]+", cleaned) if seg.strip()]
+        if parts:
+            return parts[-1][:200]
+        return prev_latest
+
+    @staticmethod
+    def _collapse_cr_line(raw_line: str) -> str:
+        segs = [s for s in raw_line.split("\r") if s != ""]
+        return segs[-1] if segs else ""
+
+    @classmethod
+    def _read_collapsed_log_summary(
+        cls,
+        log_path: Optional[Path],
+        max_bytes: int,
+        head_bytes: int,
+        tail_bytes: int,
+    ) -> str:
+        if not log_path or not log_path.is_file():
+            return ""
+
+        budget = max(4096, int(max_bytes) - 1024)
+        h_budget = min(int(head_bytes), budget // 3)
+        t_budget = max(2048, budget - h_budget - 512)
+
+        head_chunks: List[str] = []
+        head_used = 0
+        head_full = False
+        tail_q: Deque[Tuple[str, int]] = deque()
+        tail_used = 0
+        omitted_bytes = 0
+        omitted_lines = 0
+
+        def push_line(line_with_nl: str) -> None:
+            nonlocal head_used, head_full, tail_used, omitted_bytes, omitted_lines
+            b_len = len(line_with_nl.encode("utf-8", errors="replace"))
+            if not head_full:
+                if head_used + b_len <= h_budget:
+                    head_chunks.append(line_with_nl)
+                    head_used += b_len
+                    return
+                head_full = True
+
+            tail_q.append((line_with_nl, b_len))
+            tail_used += b_len
+            while tail_q and tail_used > t_budget:
+                _, popped_len = tail_q.popleft()
+                tail_used -= popped_len
+                omitted_bytes += popped_len
+                omitted_lines += 1
+
+        pending = ""
+        chunk_sz = 65536
+        with log_path.open("rb") as fh:
+            while True:
+                raw_bytes = fh.read(chunk_sz)
+                if not raw_bytes:
+                    break
+                pending += raw_bytes.decode("utf-8", errors="replace")
+                if "\n" in pending:
+                    split_lines = pending.split("\n")
+                    for complete_raw in split_lines[:-1]:
+                        push_line(cls._collapse_cr_line(complete_raw) + "\n")
+                    pending = split_lines[-1]
+                if "\r" in pending and len(pending) > 4096:
+                    ends_cr = pending.endswith("\r")
+                    collapsed_pending = cls._collapse_cr_line(pending)
+                    pending = collapsed_pending + ("\r" if ends_cr else "")
+
+        if pending:
+            final_ln = cls._collapse_cr_line(pending)
+            if final_ln:
+                push_line(final_ln)
+
+        tail_text = "".join(item_str for item_str, _ in tail_q)
+        if omitted_bytes > 0:
+            notice = (
+                f"\n\n... [COLLAPSED & OMITTED {omitted_bytes:,} MIDDLE BYTES ({omitted_lines:,} lines); "
+                f"full raw log saved at: {log_path} — inspect with local_pc_read_file] ...\n\n"
+            )
+            return "".join(head_chunks) + notice + tail_text
+        return "".join(head_chunks) + tail_text
+
+    def _spawn_long_job(self, args: Dict[str, Any]) -> ManagedProcess:
+        command = str(args["command"])
+        cwd = str(Path(args["cwd"]).expanduser().resolve()) if args.get("cwd") else os.getcwd()
+        timeout_min = max(0.0, float(args.get("timeout_minutes") or 0.0))
+        idle_min = max(0.0, float(args.get("idle_timeout_minutes") or 0.0))
+
+        self.config.log_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            ps_utf8_prefix = (
+                "[Console]::InputEncoding = [Console]::OutputEncoding = "
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            )
+            cmd_list = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_utf8_prefix + command]
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            cmd_list = ["/bin/sh", "-c", command]
+            creationflags = 0
+
+        job_env = self._build_exec_env()
+        job_env["PYTHONUNBUFFERED"] = "1"
+
+        started_at = time.time()
+        popen = subprocess.Popen(
+            cmd_list,
+            cwd=cwd,
+            env=job_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        log_path = self.config.log_dir / f"job_{popen.pid}_{int(started_at * 1000)}.log"
+        mp = ManagedProcess(
+            pid=popen.pid,
+            command=command,
+            cwd=cwd,
+            started_at=started_at,
+            popen=popen,
+            log_path=log_path,
+            last_output_at=started_at,
+            timeout_s=timeout_min * 60.0,
+            idle_timeout_s=idle_min * 60.0,
+        )
+        with self._proc_lock:
+            self._processes[popen.pid] = mp
+
+        def reader() -> None:
+            assert popen.stdout is not None
+            read_chunk = getattr(popen.stdout, "read1", popen.stdout.read)
+            try:
+                with log_path.open("wb") as log_fh:
+                    while True:
+                        chunk = read_chunk(4096)
+                        if not chunk:
+                            break
+                        log_fh.write(chunk)
+                        log_fh.flush()
+                        dec = chunk.decode("utf-8", errors="replace")
+                        now_ts = time.time()
+                        with mp.lock:
+                            mp.total_bytes += len(chunk)
+                            mp.last_output_at = now_ts
+                            mp.latest_line = self._extract_latest_line(dec, mp.latest_line)
+                            if len(mp.buffer) < 2 * 1024 * 1024:
+                                mp.buffer.extend(chunk)
+            except Exception:
+                pass
+            finally:
+                popen.wait()
+                mp.done_event.set()
+
+        threading.Thread(target=reader, name=f"longjob-reader-{popen.pid}", daemon=True).start()
+
+        if mp.timeout_s > 0.0 or mp.idle_timeout_s > 0.0:
+            def watchdog() -> None:
+                while not mp.done_event.wait(1.0):
+                    now_ts = time.time()
+                    if mp.timeout_s > 0.0 and (now_ts - mp.started_at) >= mp.timeout_s:
+                        with mp.lock:
+                            if mp.abort_reason is None:
+                                mp.abort_reason = f"TIMED OUT (exceeded timeout_minutes={timeout_min:g})"
+                        self._kill_pid_tree(mp.pid, mp.popen)
+                        break
+                    with mp.lock:
+                        idle_age = now_ts - mp.last_output_at
+                    if mp.idle_timeout_s > 0.0 and idle_age >= mp.idle_timeout_s:
+                        with mp.lock:
+                            if mp.abort_reason is None:
+                                mp.abort_reason = f"IDLE STALLED (no output for {idle_min:g}m)"
+                        self._kill_pid_tree(mp.pid, mp.popen)
+                        break
+
+            threading.Thread(target=watchdog, name=f"longjob-watch-{popen.pid}", daemon=True).start()
+
+        return mp
+
+    def _format_long_job_final(self, mp: ManagedProcess) -> Dict[str, Any]:
+        elapsed = time.time() - mp.started_at
+        rc = mp.popen.returncode
+        with mp.lock:
+            reason = mp.abort_reason
+            raw_total = mp.total_bytes
+        status_label = reason if reason else "COMPLETED"
+        header = (
+            f"[{status_label} | pid={mp.pid} | exit_code={rc} | "
+            f"elapsed={self._fmt_elapsed(elapsed)} | raw_bytes={raw_total:,} | log_path={mp.log_path}]"
+        )
+        summary = self._read_collapsed_log_summary(
+            mp.log_path,
+            self.config.max_output_bytes,
+            self.config.head_bytes,
+            self.config.tail_bytes,
+        )
+        return self._ok(f"{header}\n{summary}" if summary else header, pid_tag=mp.pid)
+
+    @staticmethod
+    def _long_job_progress_envelope(mp: ManagedProcess) -> str:
+        with mp.lock:
+            raw_total = mp.total_bytes
+            latest_ln = mp.latest_line
+        return json.dumps(
+            {
+                "__mcp_long_job__": True,
+                "done": False,
+                "pid": mp.pid,
+                "elapsed_s": round(time.time() - mp.started_at, 1),
+                "total_bytes": raw_total,
+                "latest_line": latest_ln,
+                "log_path": str(mp.log_path) if mp.log_path else "",
+            },
+            ensure_ascii=False,
+        )
+
+    async def _run_until_complete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(args.get("_action") or "").strip().lower()
+
+        if action == "start":
+            mp = await asyncio.to_thread(self._spawn_long_job, args)
+            poll_wait = min(20.0, max(0.2, float(args.get("_poll_wait_s") or 4.0)))
+            finished = await asyncio.to_thread(mp.done_event.wait, poll_wait)
+            if finished:
+                return await asyncio.to_thread(self._format_long_job_final, mp)
+            return self._ok(self._long_job_progress_envelope(mp))
+
+        if action == "poll":
+            pid = int(args["_pid"])
+            with self._proc_lock:
+                mp = self._processes.get(pid)
+            if not mp:
+                return self._err(f"Unknown long-running job PID {pid}.")
+            poll_wait = min(20.0, max(0.2, float(args.get("_poll_wait_s") or 4.0)))
+            if not mp.done_event.is_set():
+                await asyncio.to_thread(mp.done_event.wait, poll_wait)
+            if mp.done_event.is_set():
+                return await asyncio.to_thread(self._format_long_job_final, mp)
+            return self._ok(self._long_job_progress_envelope(mp))
+
+        if action == "cancel":
+            pid = int(args["_pid"])
+            with self._proc_lock:
+                mp = self._processes.get(pid)
+            if not mp:
+                return self._ok(f"[CANCELLED BY USER | pid={pid} (already exited)]")
+            with mp.lock:
+                mp.abort_reason = "CANCELLED BY USER"
+            await asyncio.to_thread(self._kill_pid_tree, mp.pid, mp.popen)
+            await asyncio.to_thread(mp.done_event.wait, 3.0)
+            return await asyncio.to_thread(self._format_long_job_final, mp)
+
+        # Direct standard MCP call (awaits completion asynchronously without blocking event loop)
+        mp = await asyncio.to_thread(self._spawn_long_job, args)
+        while not mp.done_event.is_set():
+            await asyncio.to_thread(mp.done_event.wait, 1.0)
+        return await asyncio.to_thread(self._format_long_job_final, mp)
+
+    def _terminate_process(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        pid = int(args["pid"])
+        with self._proc_lock:
+            mp = self._processes.get(pid)
+        if mp:
+            with mp.lock:
+                if mp.abort_reason is None:
+                    mp.abort_reason = "TERMINATED"
+
+        self._kill_pid_tree(pid, mp.popen if mp else None)
         return self._ok(f"Sent tree termination signal to PID {pid}.")
 
     def _list_processes(self) -> Dict[str, Any]:

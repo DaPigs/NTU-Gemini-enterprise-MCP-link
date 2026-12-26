@@ -471,12 +471,141 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       loadingIndicator.style.display = '';
       resultsPanel.appendChild(loadingIndicator);
 
+      const isLongBlockingCmd = functionName === 'local_pc_run_until_complete';
+      let liveTimerId: ReturnType<typeof setInterval> | null = null;
+      let cancelJobFn: (() => Promise<void>) | null = null;
+
+      const formatLiveClock = (totalSec: number): string => {
+        const s = Math.max(0, Math.floor(totalSec));
+        const hrs = Math.floor(s / 3600);
+        const mins = Math.floor((s % 3600) / 60);
+        const secs = s % 60;
+        const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+        return hrs > 0 ? `${hrs}h ${pad(mins)}m ${pad(secs)}s` : `${pad(mins)}:${pad(secs)}`;
+      };
+
+      const formatLiveBytes = (bytes: number): string => {
+        if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+        if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / 1048576).toFixed(2)} MB`;
+      };
+
+      const cleanupLongJobUi = () => {
+        if (liveTimerId !== null) {
+          clearInterval(liveTimerId);
+          liveTimerId = null;
+        }
+        loadingIndicator.removeAttribute('style');
+        loadingIndicator.textContent = 'Running…';
+      };
+
+      let callOptions:
+        | {
+            onProgress: (info: {
+              pid: number;
+              elapsed_s: number;
+              total_bytes: number;
+              latest_line: string;
+              log_path: string;
+            }) => void;
+            registerCancel: (fn: () => Promise<void>) => void;
+          }
+        | undefined;
+
+      if (isLongBlockingCmd) {
+        const wallStartMs = Date.now();
+        let trackedPid: number | null = null;
+        let trackedBytes = 0;
+        let isCancelling = false;
+
+        loadingIndicator.textContent = '';
+        loadingIndicator.style.cssText =
+          'display:flex;flex-direction:column;gap:6px;padding:8px 10px;width:100%;box-sizing:border-box;';
+
+        const topRow = document.createElement('div');
+        topRow.style.cssText =
+          'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;';
+
+        const statusLabel = document.createElement('span');
+        statusLabel.style.cssText = 'font-size:12.5px;font-weight:600;';
+        statusLabel.textContent = 'Running until complete · 00:00';
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'cancel-long-job-button';
+        cancelBtn.textContent = 'Cancel (Terminate Process)';
+        cancelBtn.style.cssText =
+          'padding:4px 10px;border-radius:6px;border:1px solid #ef4444;background:rgba(239,68,68,0.12);color:#ef4444;font-size:11.5px;font-weight:600;cursor:pointer;line-height:1.2;';
+
+        const latestLineBox = document.createElement('div');
+        latestLineBox.style.cssText =
+          'padding:5px 8px;border-radius:5px;background:rgba(128,134,139,0.12);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0.9;';
+        latestLineBox.textContent = 'Waiting for command output…';
+
+        const refreshTopLabel = () => {
+          if (isCancelling) return;
+          const elapsedSec = (Date.now() - wallStartMs) / 1000;
+          const pidPart = trackedPid !== null ? ` (PID ${trackedPid})` : '';
+          const bytesPart = trackedBytes > 0 ? ` · ${formatLiveBytes(trackedBytes)}` : '';
+          statusLabel.textContent = `Running${pidPart} · ${formatLiveClock(elapsedSec)}${bytesPart}`;
+        };
+
+        cancelBtn.onclick = async ev => {
+          ev.stopPropagation();
+          if (isCancelling) return;
+          isCancelling = true;
+          cancelBtn.disabled = true;
+          cancelBtn.style.opacity = '0.65';
+          cancelBtn.style.cursor = 'wait';
+          cancelBtn.textContent = 'Terminating…';
+          statusLabel.textContent =
+            trackedPid !== null
+              ? `Terminating process tree (PID ${trackedPid})…`
+              : 'Cancelling command…';
+          if (cancelJobFn) {
+            await cancelJobFn();
+          }
+        };
+
+        topRow.appendChild(statusLabel);
+        topRow.appendChild(cancelBtn);
+        loadingIndicator.appendChild(topRow);
+        loadingIndicator.appendChild(latestLineBox);
+
+        liveTimerId = setInterval(refreshTopLabel, 1000);
+
+        callOptions = {
+          registerCancel: fn => {
+            cancelJobFn = fn;
+          },
+          onProgress: info => {
+            trackedPid = info.pid;
+            trackedBytes = info.total_bytes || 0;
+            refreshTopLabel();
+            if (info.latest_line) {
+              latestLineBox.textContent = `Latest: ${info.latest_line}`;
+              latestLineBox.title = info.latest_line;
+            }
+          },
+        };
+      }
+
       // Call tool using the new mcpClient async API
       try {
-        const result = await mcpClient.callTool(functionName, parameters);
+        let result: any;
+        try {
+          result = callOptions
+            ? await mcpClient.callTool(functionName, parameters, callOptions)
+            : await mcpClient.callTool(functionName, parameters);
+        } finally {
+          cleanupLongJobUi();
+        }
+
+        const firstTxt = Array.isArray(result?.content) ? result.content[0]?.text : '';
+        const wasCancelled = typeof firstTxt === 'string' && firstTxt.startsWith('[CANCELLED BY USER');
 
         resetButtonState();
-        setStatus('success');
+        setStatus(wasCancelled ? 'error' : 'success');
         displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0);
 
         // Store execution and update history efficiently

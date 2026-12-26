@@ -1,5 +1,5 @@
 # MCP-Recovery & Gemini Enterprise Formatting Migration Guide
-Updated: 2026-12-21 | Companion to `../about.md`
+Updated: 2026-12-27 | Companion to `../about.md`
 
 > **Paste-Safe Notation Legend (Read First):** Gemini Enterprise's input/output security filter flags raw HTML/DOM tags and reserved tool-bridge tokens when pasted or streamed, and CommonMark closes outer code blocks if literal triple-backticks appear inside tool parameters. Throughout this guide, angle brackets are written as `‹` and `›`, code examples use tilde fences (`~~~`), and sensitive identifiers contain a middle dot `·` (for example `do·cument`, `sc·ript`, `wi·ndow`, `sh·adowRoot`, `co·ntenteditable`, `in·nerHTML`, `in·structions`, `fun·ction_calls`, `fun·ction_result`, `in·voke`, `par·ameter`, `CD·ATA`, `LOC·AL MCP MODE`). **Strip `·` and restore ASCII angle brackets when searching or editing real source files.**
 
@@ -77,6 +77,12 @@ When Google ships a frontend DOM or formatting change to **Gemini Enterprise** (
 - **Important Contract:** `get_tool_schema` (`{"names": [...]}`) and `tool_lookup` (`{"query": "..."}`) are **NOT** registered on `local-mcp-gateway` (`127.0.0.1:3006`).
 - In the Chrome extension, they are intercepted locally in `../MCP-SuperAssistant/pages/content/src/core/mcp-client.ts` -> `core/metaTools.ts`.
 - In `MCP-Recovery`, they are emulated identically inside `gateway_client.py` (`_run_meta_tool()`). Any future parser or relay MUST preserve these two exact tool names.
+
+### 2.5 Long-Running Command Heartbeat Protocol (`local_pc_run_until_complete`)
+- **Why Chunked Polling Exists:** Chrome MV3 `contextBridge.sendMessage` (`45s` timeout) and standard HTTP proxies drop multi-minute/multi-hour ML training requests. Instead of holding a single multi-hour HTTP socket open, both `MCP-SuperAssistant` (`mcp-client.ts` `executeLongRunningTool()`) and `MCP-Recovery` (`gateway_client.py` `_execute_long_running_call()`) drive `local_pc_run_until_complete` via short long-polls (`3–4s` per hop):
+  1. **Start:** Calls `local_pc_run_until_complete` with `{ ...args, "_action": "start", "_poll_wait_s": 4 }`. If still running after `_poll_wait_s`, the Gateway returns a JSON envelope inside `content[0].text`: `{"__mcp_long_job__": true, "done": false, "pid": ..., "elapsed_s": ..., "total_bytes": ..., "latest_line": "...", "log_path": "..."}`.
+  2. **Poll:** Loops `{ "command": ..., "_action": "poll", "_pid": pid, "_poll_wait_s": 4 }`, updating the UI card's live elapsed timer, byte count, and `Latest:` console line (`GET /api/active-job` in `MCP-Recovery`) until the Gateway returns the final plain-text `[COMPLETED | ...]` summary (with `\r`/`tqdm` progress overwrites collapsed).
+  3. **Cancel:** Clicking **Cancel (Terminate Process)** (`POST /api/cancel-job` in `MCP-Recovery`) sends `{ "command": ..., "_action": "cancel", "_pid": pid }`, killing the OS process tree (`taskkill /F /T`) and resolving cleanly with `[CANCELLED BY USER | ...]`.
 
 ---
 

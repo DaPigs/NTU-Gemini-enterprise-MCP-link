@@ -382,10 +382,178 @@ class McpClient {
   /* Public API wrappers                                                */
   /* ------------------------------------------------------------------ */
 
+  private parseLongJobEnvelope(result: any): {
+    __mcp_long_job__: true;
+    done: false;
+    pid: number;
+    elapsed_s: number;
+    total_bytes: number;
+    latest_line: string;
+    log_path: string;
+  } | null {
+    try {
+      const content = result?.content;
+      if (!Array.isArray(content) || content.length === 0) return null;
+      const first = content[0];
+      if (!first || typeof first.text !== 'string') return null;
+      const txt = first.text.trim();
+      if (!txt.startsWith('{"__mcp_long_job__":')) return null;
+      const parsed = JSON.parse(txt);
+      if (parsed && parsed.__mcp_long_job__ === true && parsed.done === false && typeof parsed.pid === 'number') {
+        return parsed;
+      }
+    } catch {
+      // Final completed payload (plain text), not a progress envelope
+    }
+    return null;
+  }
+
+  private async executeLongRunningTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    adapterName: string,
+    options?: {
+      onProgress?: (info: {
+        pid: number;
+        elapsed_s: number;
+        total_bytes: number;
+        latest_line: string;
+        log_path: string;
+      }) => void;
+      registerCancel?: (cancelFn: () => Promise<void>) => void;
+    },
+  ): Promise<any> {
+    let cancelRequested = false;
+    let activePid: number | null = null;
+    let cancelInFlight: Promise<any> | null = null;
+
+    const triggerCancel = async (): Promise<void> => {
+      cancelRequested = true;
+      if (activePid !== null && !cancelInFlight) {
+        cancelInFlight = contextBridge
+          .sendMessage(
+            'background',
+            'mcp:call-tool',
+            {
+              toolName,
+              args: { command: args.command || '', _action: 'cancel', _pid: activePid },
+              adapterName,
+            },
+            { timeout: 20_000 },
+          )
+          .catch(() => null);
+        await cancelInFlight;
+      }
+    };
+
+    options?.registerCancel?.(triggerCancel);
+
+    const startRes = await contextBridge.sendMessage(
+      'background',
+      'mcp:call-tool',
+      {
+        toolName,
+        args: { ...args, _action: 'start', _poll_wait_s: 4 },
+        adapterName,
+      },
+      { timeout: 45_000 },
+    );
+
+    const initialEnv = this.parseLongJobEnvelope(startRes);
+    if (!initialEnv) {
+      return startRes;
+    }
+
+    activePid = initialEnv.pid;
+    options?.onProgress?.(initialEnv);
+
+    if (cancelRequested) {
+      const cancelledRes = await contextBridge.sendMessage(
+        'background',
+        'mcp:call-tool',
+        {
+          toolName,
+          args: { command: args.command || '', _action: 'cancel', _pid: activePid },
+          adapterName,
+        },
+        { timeout: 20_000 },
+      );
+      return cancelledRes;
+    }
+
+    let consecutiveErrors = 0;
+    while (true) {
+      if (cancelRequested) {
+        if (cancelInFlight) {
+          const awaitedCancel = await cancelInFlight;
+          if (awaitedCancel) return awaitedCancel;
+        }
+        return await contextBridge.sendMessage(
+          'background',
+          'mcp:call-tool',
+          {
+            toolName,
+            args: { command: args.command || '', _action: 'cancel', _pid: activePid },
+            adapterName,
+          },
+          { timeout: 20_000 },
+        );
+      }
+
+      try {
+        const pollRes = await contextBridge.sendMessage(
+          'background',
+          'mcp:call-tool',
+          {
+            toolName,
+            args: { command: args.command || '', _action: 'poll', _pid: activePid, _poll_wait_s: 4 },
+            adapterName,
+          },
+          { timeout: 30_000 },
+        );
+        consecutiveErrors = 0;
+
+        const nextEnv = this.parseLongJobEnvelope(pollRes);
+        if (!nextEnv) {
+          return pollRes;
+        }
+        options?.onProgress?.(nextEnv);
+      } catch (pollErr) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 8) {
+          throw pollErr;
+        }
+        logMessage(`[McpClient] Transient poll error (#${consecutiveErrors}) for PID ${activePid}; waking connection & retrying...`);
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        try {
+          const st = await this.getCurrentConnectionStatus();
+          if (!st?.isConnected) {
+            await this.forceReconnect();
+          }
+        } catch {
+          // Next poll iteration will retry
+        }
+      }
+    }
+  }
+
   /**
    * Call a tool on the MCP server with enhanced error handling and validation
    */
-  async callTool(toolName: string, args: Record<string, unknown>): Promise<any> {
+  async callTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: {
+      onProgress?: (info: {
+        pid: number;
+        elapsed_s: number;
+        total_bytes: number;
+        latest_line: string;
+        log_path: string;
+      }) => void;
+      registerCancel?: (cancelFn: () => Promise<void>) => void;
+    },
+  ): Promise<any> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
     }
@@ -486,12 +654,15 @@ class McpClient {
     }
 
     try {
-      const result = await contextBridge.sendMessage(
-        'background',
-        'mcp:call-tool',
-        { toolName, args, adapterName }, // Pass adapter name to background
-        { timeout: 45_000 }
-      );
+      const result =
+        toolName === 'local_pc_run_until_complete'
+          ? await this.executeLongRunningTool(toolName, args, adapterName, options)
+          : await contextBridge.sendMessage(
+              'background',
+              'mcp:call-tool',
+              { toolName, args, adapterName }, // Pass adapter name to background
+              { timeout: 45_000 },
+            );
 
       logMessage(`[McpClient] Tool call successful: ${toolName}`);
 

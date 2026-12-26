@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -113,6 +114,51 @@ class GatewayClient:
         self._req_id = 1
         self._tools_cache: List[Dict[str, Any]] = []
         self._cache_ts = 0.0
+        self._job_lock = threading.Lock()
+        self._active_job: Dict[str, Any] = {
+            "running": False,
+            "tool_name": "",
+            "pid": None,
+            "started_at": 0.0,
+            "total_bytes": 0,
+            "latest_line": "",
+            "log_path": "",
+            "cancel_requested": False,
+        }
+
+    def get_active_job(self) -> Dict[str, Any]:
+        with self._job_lock:
+            snap = dict(self._active_job)
+        if snap.get("running") and snap.get("started_at"):
+            snap["elapsed_s"] = round(max(0.0, time.time() - float(snap["started_at"])), 1)
+        else:
+            snap["elapsed_s"] = 0.0
+        return snap
+
+    def cancel_active_job(self) -> Dict[str, Any]:
+        with self._job_lock:
+            if not self._active_job.get("running"):
+                return {"ok": False, "message": "No long-running job is currently active."}
+            self._active_job["cancel_requested"] = True
+            pid = self._active_job.get("pid")
+            t_name = self._active_job.get("tool_name") or "local_pc_run_until_complete"
+
+        if pid is not None:
+            rpc_cancel = {
+                "jsonrpc": "2.0",
+                "id": self._next_id(),
+                "method": "tools/call",
+                "params": {
+                    "name": t_name,
+                    "arguments": {"command": "", "_action": "cancel", "_pid": int(pid)},
+                },
+            }
+            try:
+                with httpx.Client(timeout=15.0) as client:
+                    client.post(f"{self.base_url}/mcp", json=rpc_cancel)
+            except Exception:
+                pass
+        return {"ok": True, "pid": pid}
 
     def _next_id(self) -> int:
         rid = self._req_id
@@ -288,6 +334,164 @@ class GatewayClient:
                     break
         return "\n".join(hits) if hits else f'No tools match "{query}".'
 
+    @staticmethod
+    def _extract_rpc_text(body: Dict[str, Any]) -> tuple[bool, str]:
+        if "error" in body and body["error"]:
+            err_obj = body["error"]
+            err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
+            return True, f"JSON-RPC Error: {err_msg}"
+        res_obj = body.get("result") or {}
+        is_err = bool(res_obj.get("isError", False))
+        content_items = res_obj.get("content") or []
+        texts: List[str] = []
+        for c in content_items:
+            if isinstance(c, dict):
+                if c.get("type") == "text":
+                    texts.append(str(c.get("text") or ""))
+                else:
+                    texts.append(json.dumps(c, ensure_ascii=False))
+            else:
+                texts.append(str(c))
+        joined = "\n".join(texts) if texts else json.dumps(res_obj, ensure_ascii=False, indent=2)
+        return is_err, joined
+
+    def _execute_long_running_call(self, call: ParsedToolCall, started: float) -> Dict[str, Any]:
+        with self._job_lock:
+            self._active_job = {
+                "running": True,
+                "tool_name": call.name,
+                "pid": None,
+                "started_at": time.time(),
+                "total_bytes": 0,
+                "latest_line": "",
+                "log_path": "",
+                "cancel_requested": False,
+            }
+
+        try:
+            start_rpc = {
+                "jsonrpc": "2.0",
+                "id": self._next_id(),
+                "method": "tools/call",
+                "params": {
+                    "name": call.name,
+                    "arguments": {**call.arguments, "_action": "start", "_poll_wait_s": 3.0},
+                },
+            }
+            with httpx.Client(timeout=30.0) as client:
+                resp = client.post(f"{self.base_url}/mcp", json=start_rpc)
+                resp.raise_for_status()
+                is_err, text_out = self._extract_rpc_text(resp.json())
+
+            def parse_env(txt: str) -> Optional[Dict[str, Any]]:
+                s = txt.strip()
+                if not s.startswith('{"__mcp_long_job__":'):
+                    return None
+                try:
+                    obj = json.loads(s)
+                    if obj.get("__mcp_long_job__") is True and obj.get("done") is False:
+                        return obj
+                except Exception:
+                    pass
+                return None
+
+            env = None if is_err else parse_env(text_out)
+            if not env:
+                dur_ms = max(1, int((time.perf_counter() - started) * 1000))
+                return {
+                    "name": call.name,
+                    "call_id": call.call_id,
+                    "arguments": call.arguments,
+                    "is_error": is_err,
+                    "duration_ms": dur_ms,
+                    "output": text_out,
+                }
+
+            pid = int(env["pid"])
+            with self._job_lock:
+                self._active_job["pid"] = pid
+                self._active_job["total_bytes"] = int(env.get("total_bytes") or 0)
+                self._active_job["latest_line"] = str(env.get("latest_line") or "")
+                self._active_job["log_path"] = str(env.get("log_path") or "")
+                should_cancel = bool(self._active_job.get("cancel_requested"))
+
+            while True:
+                if should_cancel:
+                    cancel_rpc = {
+                        "jsonrpc": "2.0",
+                        "id": self._next_id(),
+                        "method": "tools/call",
+                        "params": {
+                            "name": call.name,
+                            "arguments": {"command": call.arguments.get("command", ""), "_action": "cancel", "_pid": pid},
+                        },
+                    }
+                    with httpx.Client(timeout=20.0) as client:
+                        c_resp = client.post(f"{self.base_url}/mcp", json=cancel_rpc)
+                        c_resp.raise_for_status()
+                        c_err, c_text = self._extract_rpc_text(c_resp.json())
+                    dur_ms = max(1, int((time.perf_counter() - started) * 1000))
+                    return {
+                        "name": call.name,
+                        "call_id": call.call_id,
+                        "arguments": call.arguments,
+                        "is_error": c_err,
+                        "duration_ms": dur_ms,
+                        "output": c_text,
+                    }
+
+                poll_rpc = {
+                    "jsonrpc": "2.0",
+                    "id": self._next_id(),
+                    "method": "tools/call",
+                    "params": {
+                        "name": call.name,
+                        "arguments": {
+                            "command": call.arguments.get("command", ""),
+                            "_action": "poll",
+                            "_pid": pid,
+                            "_poll_wait_s": 3.0,
+                        },
+                    },
+                }
+                with httpx.Client(timeout=25.0) as client:
+                    p_resp = client.post(f"{self.base_url}/mcp", json=poll_rpc)
+                    p_resp.raise_for_status()
+                    p_err, p_text = self._extract_rpc_text(p_resp.json())
+
+                next_env = None if p_err else parse_env(p_text)
+                if not next_env:
+                    dur_ms = max(1, int((time.perf_counter() - started) * 1000))
+                    return {
+                        "name": call.name,
+                        "call_id": call.call_id,
+                        "arguments": call.arguments,
+                        "is_error": p_err,
+                        "duration_ms": dur_ms,
+                        "output": p_text,
+                    }
+
+                with self._job_lock:
+                    self._active_job["total_bytes"] = int(next_env.get("total_bytes") or 0)
+                    self._active_job["latest_line"] = str(next_env.get("latest_line") or "")
+                    self._active_job["log_path"] = str(next_env.get("log_path") or "")
+                    should_cancel = bool(self._active_job.get("cancel_requested"))
+        except Exception as exc:
+            dur_ms = max(1, int((time.perf_counter() - started) * 1000))
+            return {
+                "name": call.name,
+                "call_id": call.call_id,
+                "arguments": call.arguments,
+                "is_error": True,
+                "duration_ms": dur_ms,
+                "output": f"Gateway long-job request failed: {exc}",
+            }
+        finally:
+            with self._job_lock:
+                self._active_job["running"] = False
+                self._active_job["pid"] = None
+                self._active_job["cancel_requested"] = False
+
     def execute_single_call(self, call: ParsedToolCall) -> Dict[str, Any]:
         started = time.perf_counter()
         if call.name in (_META_GET_SCHEMA, _META_LOOKUP):
@@ -312,6 +516,9 @@ class GatewayClient:
                     "duration_ms": dur_ms,
                     "output": f"Meta-tool error ({call.name}): {exc}",
                 }
+
+        if call.name == "local_pc_run_until_complete":
+            return self._execute_long_running_call(call, started)
 
         rpc_payload = {
             "jsonrpc": "2.0",

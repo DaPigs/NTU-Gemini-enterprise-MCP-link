@@ -364,16 +364,116 @@
     scrollToBottom();
   }
 
+  function formatClock(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    const pad = (n) => (n < 10 ? `0${n}` : String(n));
+    return hrs > 0 ? `${hrs}h ${pad(mins)}m ${pad(secs)}s` : `${pad(mins)}:${pad(secs)}`;
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1048576).toFixed(2)} MB`;
+  }
+
   function appendPendingBubble() {
     const row = document.createElement("div");
     row.className = "msg-row assistant";
     const card = document.createElement("div");
     card.className = "msg-card";
-    card.textContent = "Executing tool call(s) on Local MCP Gateway (127.0.0.1:3006)...";
+
+    const top = document.createElement("div");
+    top.className = "pending-job-header";
+
+    const statusLbl = document.createElement("span");
+    statusLbl.className = "pending-job-title";
+    statusLbl.textContent = "Executing tool call(s) on Local MCP Gateway · 00:00";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "cancel-job-btn";
+    cancelBtn.style.display = "none";
+    cancelBtn.textContent = "Cancel (Terminate Process)";
+
+    top.appendChild(statusLbl);
+    top.appendChild(cancelBtn);
+
+    const latestBox = document.createElement("div");
+    latestBox.className = "pending-job-latest";
+    latestBox.style.display = "none";
+    latestBox.textContent = "Waiting for command output…";
+
+    card.appendChild(top);
+    card.appendChild(latestBox);
     row.appendChild(card);
     chatFeed.appendChild(row);
     scrollToBottom();
-    return row;
+
+    const startedMs = Date.now();
+    let activePid = null;
+    let totalBytes = 0;
+    let isLongJob = false;
+    let cancelling = false;
+
+    const updateTitle = () => {
+      if (cancelling) return;
+      const sec = (Date.now() - startedMs) / 1000;
+      if (isLongJob) {
+        const pidStr = activePid ? ` (PID ${activePid})` : "";
+        const byteStr = totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : "";
+        statusLbl.textContent = `Running until complete${pidStr} · ${formatClock(sec)}${byteStr}`;
+      } else {
+        statusLbl.textContent = `Executing tool call(s) on Local MCP Gateway · ${formatClock(sec)}`;
+      }
+    };
+
+    cancelBtn.addEventListener("click", async () => {
+      if (cancelling) return;
+      cancelling = true;
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = "Terminating…";
+      statusLbl.textContent = activePid
+        ? `Terminating process tree (PID ${activePid})…`
+        : "Cancelling command…";
+      try {
+        await fetch("/api/cancel-job", { method: "POST" });
+      } catch (_e) {
+        // Ignore network hiccup; backend poll will clean up
+      }
+    });
+
+    const clockTimer = setInterval(updateTitle, 1000);
+    const pollTimer = setInterval(async () => {
+      try {
+        const r = await fetch("/api/active-job");
+        const j = await r.json();
+        if (j && j.running) {
+          isLongJob = true;
+          activePid = j.pid || activePid;
+          totalBytes = j.total_bytes || 0;
+          cancelBtn.style.display = "inline-flex";
+          latestBox.style.display = "block";
+          if (j.latest_line) {
+            latestBox.textContent = `Latest: ${j.latest_line}`;
+            latestBox.title = j.latest_line;
+          }
+          updateTitle();
+        }
+      } catch (_err) {
+        // Ignore transient poll errors
+      }
+    }, 1500);
+
+    return {
+      remove() {
+        clearInterval(clockTimer);
+        clearInterval(pollTimer);
+        row.remove();
+      },
+    };
   }
 
   async function initChat() {
