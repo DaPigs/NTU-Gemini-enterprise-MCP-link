@@ -23,6 +23,7 @@ A real-time local workstation bridge that connects **Google Gemini Enterprise** 
   - **[Codebase Memory MCP](https://github.com/DeusData/codebase-memory-mcp)** (`codebase-memory-mcp`) by **DeusData** — `MIT License`.
   - **[Serena](https://github.com/oraios/serena)** (`serena-agent`) by **Oraios AI** — `GPL-3.0-or-later` *(executed strictly as an isolated out-of-process stdio server inside `.mcp-runtime/venv-serena/`; never linked or redistributed in this repository)*.
   - **[MarkItDown & MarkItDown-MCP](https://github.com/microsoft/markitdown)** (`markitdown-mcp`, `markitdown[all]`) by **Microsoft / AutoGen Team** — `MIT License`.
+  - **[ppt-mcp](https://github.com/ykuwai/ppt-mcp)** (`ppt-mcp`) by **ykuwai** — `MIT License`.
   - **[Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk)** (`mcp`) by **Anthropic, PBC & MCP contributors** — `MIT License`.
   - *Note:* These downstream packages are fetched dynamically via `npm` and `pip` into the git-ignored `.mcp-runtime/` folder during local setup and are not redistributed in this repository. All third-party product names, logos, and trademarks remain the property of their respective owners.
 
@@ -42,7 +43,7 @@ The root [`./LICENSE`](./LICENSE) (`MIT License`) governs the original code in t
 - **Standby Manual Relay Web App (`./MCP-Recovery`):** Includes a bright-themed single-page Flask relay (`http://127.0.0.1:3007`, launched via `MCP-Recovery\start-recovery.cmd`) with live long-job telemetry & cancellation that generates Turn-1 bridge bootstrap prompts, parses messy pasted XML/CDATA/JSONL tool calls, executes multi-call batches against `localhost:3006`, and formats ready-to-paste results whenever upstream Gemini Enterprise UI updates temporarily break browser extension DOM hooks.
 
 ### Included MCP Servers & Tool Suites
-All eight tool suites (`113` curated tools after cross-suite redundancy and telemetry stripping) are aggregated behind a single local Streamable HTTP / SSE gateway (`local-mcp-gateway`) with hot-reloadable `/bridge-config` prompt templates, a `512 KB` (`10,000`-line) output cap, and automatic spillover logging to `.mcp-runtime/logs/`:
+All nine tool suites (`116` curated tools after cross-suite redundancy and telemetry stripping) are aggregated behind a single local Streamable HTTP / SSE gateway (`local-mcp-gateway`) with hot-reloadable `/bridge-config` prompt templates, a `512 KB` (`10,000`-line) output cap, and automatic spillover logging to `.mcp-runtime/logs/`:
 
 | Tool Prefix | Server / Package | Capabilities Provided |
 |---|---|---|
@@ -54,6 +55,7 @@ All eight tool suites (`113` curated tools after cross-suite redundancy and tele
 | `cbm_*` | **Codebase Memory** (`codebase-memory-mcp`) | `13` tools (pruned of raw grep/snippet/ADR overlaps): native Tree-sitter static AST indexing, BM25/Cypher call-graph queries, multi-hop caller/callee path tracing, architecture summaries, and Git diff impact mapping. |
 | `serena_*` | **Serena LSP** (`serena-agent` in isolated `.mcp-runtime/venv-serena`) | `14` pure-LSP tools (headless `serena_context.yml`, stripped of generic file/shell/memory bloat): type-aware symbol overview, declaration/reference/implementation lookup, file & symbol diagnostics, symbol-body edits, and workspace-wide `serena_rename_symbol` (paired with gateway external-edit dirty tracking). |
 | `md_*` | **MarkItDown** (`markitdown-mcp` + `markitdown[all]`) | `1` tool (`md_convert_to_markdown` with automatic local Windows/relative path-to-`file:///` normalization): converts `.pdf`, `.pptx`, `.docx`, `.xlsx`, `.html`, `.epub`, `.zip`, and URLs into clean Markdown. |
+| `ppt_*` | **PowerPoint MCP** (`ppt-mcp` in isolated `.mcp-runtime/venv-ppt`) | `3` catalog meta-tools (`ppt_describe`, `ppt_run`, `ppt_run_steps` wrapping `160` live COM tools in `~700` tokens): auto-launches or attaches to Microsoft PowerPoint in the background to create/edit slides, templates, tables, charts, SVG icons, and layouts (`$prev`/`$2` multi-step batching). |
 
 ---
 
@@ -68,9 +70,9 @@ All eight tool suites (`113` curated tools after cross-suite redundancy and tele
 1. Clone or download this repository to any folder on your PC.
 2. Double-click **`setup-mcp.cmd`** in the project root *(or run `.\setup-mcp.cmd` in PowerShell / Command Prompt)*.
    - Creates `.mcp-runtime/venv` and installs the Gateway packages, `flask` (for `MCP-Recovery`), `markitdown-mcp` + `markitdown[all]` (`md_*`), and bundled `PC-Control` (`pcc_*`).
-   - Creates an isolated `.mcp-runtime/venv-serena` environment and installs `serena-agent` (`serena_*`) so its pinned dependencies never conflict with the main gateway runtime.
+   - Creates isolated `.mcp-runtime/venv-serena` (`serena-agent`, `serena_*`) and `.mcp-runtime/venv-ppt` (`ppt-mcp`, `ppt_*`) environments so their pinned `mcp 2.x` dependencies never conflict with the main gateway runtime.
    - Installs `@wonderwhy-er/desktop-commander` (`dc_*`), `@agent360/browser-mcp` (`agent360_*`), `@upstash/context7-mcp` (`c7_*`), and `codebase-memory-mcp` (`cbm_*`) into `.mcp-runtime/npm`.
-   - Generates `.mcp-runtime/runtime-manifest.json` using portable repo-relative paths and verifies that all 7 downstream MCP servers resolve cleanly.
+   - Generates `.mcp-runtime/runtime-manifest.json` using portable repo-relative paths and verifies that all 8 downstream MCP servers resolve cleanly.
 
 ### Step 2 — Add the Extension(s) to Chrome
 1. Open Chrome and navigate to `chrome://extensions`.
@@ -92,7 +94,7 @@ If a Google Gemini Enterprise frontend update ever breaks the Chrome extension's
 ---
 
 ## Configuring Suites & Adding Additional MCP Servers (Optional)
-- **Toggling Built-In Suites:** Any downstream suite can be disabled via environment variables before launching `start-gateway.cmd` (`ENABLE_DESKTOP_COMMANDER=0`, `ENABLE_BROWSER_MCP=0`, `ENABLE_PC_CONTROL=0`, `ENABLE_CONTEXT7=0`, `ENABLE_CODEBASE_MEMORY=0`, `ENABLE_SERENA=0`, `ENABLE_MARKITDOWN=0`). Dynamic prompt placeholders (`GET /bridge-config`) automatically adapt to enabled suites.
+- **Toggling Built-In Suites:** Any downstream suite can be disabled via environment variables before launching `start-gateway.cmd` (`ENABLE_DESKTOP_COMMANDER=0`, `ENABLE_BROWSER_MCP=0`, `ENABLE_PC_CONTROL=0`, `ENABLE_CONTEXT7=0`, `ENABLE_CODEBASE_MEMORY=0`, `ENABLE_SERENA=0`, `ENABLE_MARKITDOWN=0`, `ENABLE_PPT_MCP=0`; `PPT_TOOL_MODE` defaults to `catalog`). Dynamic prompt placeholders (`GET /bridge-config`) automatically adapt to enabled suites.
 - **Optional Context7 API Key:** Context7 works without credentials; set `CONTEXT7_API_KEY` in your environment if you want higher rate limits.
 - **Adding Custom MCP Servers:**
   1. Install the server package into `.mcp-runtime\npm` (`npm install --prefix .mcp-runtime\npm <pkg>`) or `.mcp-runtime\venv` (`.\.mcp-runtime\venv\Scripts\pip install <pkg>`).

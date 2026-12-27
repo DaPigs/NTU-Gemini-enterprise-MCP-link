@@ -1,6 +1,7 @@
 {
     "venvPython":  ".mcp-runtime/venv/Scripts/python.exe",
     "serenaVenvPython":  ".mcp-runtime/venv-serena/Scripts/python.exe",
+    "pptVenvPython":  ".mcp-runtime/venv-ppt/Scripts/python.exe",
     "nodeExe":  "node",
     "logDir":  ".mcp-runtime/logs",
     "scratchDir":  ".mcp-runtime/scratch",
@@ -28,5 +29,9 @@
     "markitdown":  {
                        "version":  "0.0.1a9",
                        "binPath":  ".mcp-runtime/venv/Scripts/markitdown-mcp.exe"
-                   }
+                   },
+    "pptMcp":  {
+                   "version":  "3.6.1",
+                   "binPath":  ".mcp-runtime/venv-ppt/Scripts/ppt-mcp.exe"
+               }
 }

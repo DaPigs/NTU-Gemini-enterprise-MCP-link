@@ -382,6 +382,9 @@ def _build_bridge_config_payload(cfg: GatewayConfig) -> Dict[str, Any]:
         routing_parts.append(f"`{srn_p}*` for type-aware LSP symbol refactoring (`{srn_p}activate_project` first)")
     if "markitdown" in enabled_map:
         routing_parts.append(f"`{enabled_map['markitdown']}*` for converting local PDFs/PPTX/HTML to Markdown")
+    if "ppt_mcp" in enabled_map:
+        ppt_p = enabled_map["ppt_mcp"]
+        routing_parts.append(f"`{ppt_p}*` for live Microsoft PowerPoint deck creation/editing (`{ppt_p}describe` first)")
 
     suite_routing_hints = (
         "\n   - **Specialized Suite Routing:** Prefer " + ", ".join(routing_parts) + "."

@@ -126,6 +126,14 @@ def load_gateway_config() -> GatewayConfig:
     serena_py_cand = _resolve_repo_path(serena_py_raw, repo_root)
     serena_python = str(serena_py_cand) if serena_py_cand.is_file() else ""
 
+    ppt_py_raw = manifest.get("pptVenvPython") or (
+        ".mcp-runtime/venv-ppt/Scripts/python.exe"
+        if os.name == "nt"
+        else ".mcp-runtime/venv-ppt/bin/python"
+    )
+    ppt_py_cand = _resolve_repo_path(ppt_py_raw, repo_root)
+    ppt_python = str(ppt_py_cand) if ppt_py_cand.is_file() else ""
+
     dc_bin_raw = (
         (manifest.get("desktopCommander") or {}).get("binPath")
         or ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
@@ -349,6 +357,32 @@ def load_gateway_config() -> GatewayConfig:
                     "PYTHONUTF8": "1",
                 },
                 enabled=os.environ.get("ENABLE_MARKITDOWN", "1") != "0",
+                startup_timeout_s=20.0,
+                call_timeout_s=24.0,
+            )
+        )
+
+    # ykuwai/ppt-mcp: real-time Microsoft PowerPoint COM automation (catalog mode)
+    if ppt_python:
+        ppt_script = Path(ppt_python).parent / (
+            "ppt-mcp.exe" if os.name == "nt" else "ppt-mcp"
+        )
+        ppt_cmd = str(ppt_script) if ppt_script.is_file() else ppt_python
+        ppt_args: List[str] = [] if ppt_script.is_file() else ["-m", "ppt_mcp"]
+        ppt_tool_mode = os.environ.get("PPT_TOOL_MODE", "catalog")
+        specs.append(
+            DownstreamServerSpec(
+                key="ppt_mcp",
+                prefix="ppt_",
+                command=ppt_cmd,
+                args=ppt_args,
+                env={
+                    "PPT_TOOL_MODE": ppt_tool_mode,
+                    "PYTHONIOENCODING": "utf-8",
+                    "PYTHONUTF8": "1",
+                },
+                enabled=os.environ.get("ENABLE_PPT_MCP", "1") != "0",
+                mutates_ui=False,
                 startup_timeout_s=20.0,
                 call_timeout_s=24.0,
             )
