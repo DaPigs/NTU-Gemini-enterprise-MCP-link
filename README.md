@@ -4,6 +4,8 @@ A real-time local workstation bridge that connects **Google Gemini Enterprise** 
 
 ![MCP SuperAssistant Running on Gemini Enterprise](./example.png)
 
+**Why This Bridge Exists ([Section 3 Audit](#3-empirical-platform-audit--institutional-ai-findings-dec-2026)):** Institutional **Gemini Enterprise** seats (e.g., NTU) grant `0` GCP IAM permissions for native CLI, IDE, or REST access and admin-lock custom web MCPs—making this localhost bridge the only way to match **NUS/Codex**-grade local execution while running multi-turn MCP loops (`~4–5x more` context) at **$0 marginal seat cost**.
+
 ---
 
 ## Credits, Third-Party Licenses & Modifications
@@ -100,3 +102,45 @@ If a Google Gemini Enterprise frontend update ever breaks the Chrome extension's
   1. Install the server package into `.mcp-runtime\npm` (`npm install --prefix .mcp-runtime\npm <pkg>`) or `.mcp-runtime\venv` (`.\.mcp-runtime\venv\Scripts\pip install <pkg>`).
   2. Append a `DownstreamServerSpec(key=..., prefix=..., command=..., args=[...], excluded_tools=[...])` entry inside `load_gateway_config()` in `./local-mcp-gateway/gateway/config.py`.
   3. Restart `local-mcp-gateway\start-gateway.cmd` and click **Reconnect** in the MCP SuperAssistant sidebar.
+
+---
+
+## 3. Empirical Platform Audit & Institutional AI Findings (Dec 2026)
+
+This section documents the December 2026 technical audit comparing **NTU vs. NUS campus AI subscriptions**, **student computing credit & free API pathways**, and **Google Cloud Shell IAM boundaries** on institutional **Gemini Enterprise** seats.
+
+### 3.1 Institutional Comparison: NTU (`Gemini Enterprise`) vs. NUS (`ChatGPT Edu + Codex`)
+
+- **Fact-Checked NUS Rollout Context:** Following an August 2026 OpenAI agreement, NUS rolled out baseline **ChatGPT Edu** campus-wide from August 31, 2026 while phasing advanced tools like **OpenAI Codex** outward from School of Computing course pilots. Crucially, standard browser ChatGPT Edu **cannot** run local PC commands (cloud Python sandbox only) and disables custom remote HTTPS MCP plugins by default unless campus IT admins grant permission—local shell execution and `~/.codex/config.toml` `stdio` MCP servers work **only** inside **`Codex CLI` / ChatGPT Desktop App's Codex view**, subject to strict **5-hour and 7-day rolling token caps** shared with reasoning/Work modes.
+
+| Capability | **NUS (`ChatGPT Edu + Codex`)** | **NTU (`Gemini Enterprise + Google AI Suite`)** | Native Advantage |
+|---|---|---|---|
+| **Campus-Wide Web Chat** | ChatGPT Edu (zero-training institutional privacy) | Gemini Enterprise via `gemini.ntu.edu.sg` | **Tie** |
+| **Official Local CLI / Repo Agent** | **Codex CLI & Desktop App** (phased from Computing pilots) | **Antigravity** withheld on student GCP IAM (`0` permissions) | **NUS** *(bridged by this repo)* |
+| **Local Shell & File Execution** | Native inside **Codex CLI / Desktop App** | Not native in web UI; unlocked via **`local-mcp-gateway`** | **NUS** *(bridged by this repo)* |
+| **Custom Web MCP Connectors** | Remote HTTPS only; **off by default** without IT admin approval | Remote `StreamableHTTP` only; requires **GCP admin** (`discoveryengine.editor`) | **Tie (Both Admin-Locked)** |
+| **Local `stdio` MCP Servers** | Supported natively in `~/.codex/config.toml` (where Codex is active) | Unlocked via **`MCP-SuperAssistant` + `local-mcp-gateway`** | **NUS** *(bridged by this repo)* |
+| **Cloud SDKs, APIs & Training Credits** | Not bundled in ChatGPT Edu seats (API billed separately) | **Google Career Launchpad (`skills.google`)** + faculty-issued **Vertex AI** grants | **NTU** |
+| **Campus M365 Data Integration** | Role-based Edu plugins + internal `AI-Know` | Live federated **NTU Outlook, Calendar, Contacts & OneDrive/SharePoint** | **NTU** |
+| **Quota / Usage Visibility** | Built-in 5-hour & 7-day usage bars (`Settings → Usage`, `/usage`) | Hidden from end users (no rolling 5-hour token cutoff on web chat) | **Mixed** |
+
+### 3.2 Student Computing Credits & Free Developer API Pathways
+
+Although university announcements reference student access to **Google AI Studio**, **Vertex AI**, and **computing credits**, Google Cloud does **not** deposit an automatic GCP billing wallet into `@e.ntu.edu.sg` accounts. In practice, student access splits into four distinct tracks:
+
+1. **Course / Faculty-Issued GCP Billing Coupons (`edu.google.com/programs/credits`):** Real `$USD` Cloud Billing credits (typically `~$50`/course for 12 months, or up to `$5,000` for faculty-sponsored research) covering first-party Google Cloud services and Vertex AI; **must be requested by an instructor or PI**, who distributes student verification links and coupon codes.
+2. **NTU Google Career Launchpad (`cits/aiservices` + `skills.google`):** Self-serve cohort invitation granting **6 months of `$0` hands-on sandbox labs** across four learning paths (including *Develop Agents with Agent Development Kit (ADK)*) plus a **50% Generative AI Leader exam voucher**—runs inside temporary lab environments rather than issuing external API keys.
+3. **Google Cloud for Students (`cloud.google.com/edu/students`):** Self-serve student verification granting **200 Google Skills credits** (`~$200` catalog lab value, valid 1 year) for general Qwiklabs courses.
+4. **Personal Google Account Developer Stack (`$0` Self-Serve):** Because institutional org policies block student GCP project creation (preventing AI Studio service-account Auth Key generation and leaving Vertex AI unbilled outside course sandboxes), external CLI scripts and portable agents are best paired with a personal `@gmail.com` account using **Google AI Studio's free tier** (`aistudio.google.com` for an instant `GEMINI_API_KEY`), **Vertex AI's 90-day `@gmail.com` Express Mode**, free individual **Antigravity IDE / Gemini CLI** tiers, and Google's `.edu`-verified **Student AI Plan** promotions *(note: GCP's `$300` new-user trial covers general Cloud compute/storage, as trials started on/after Nov 16, 2026 exclude Gemini API and Vertex AI Gemini models)*.
+
+### 3.3 Google Cloud Shell & `testIamPermissions` Audit (Why Direct CLI / IDE / REST Access Is Blocked)
+
+A two-phase read-only diagnostic executed inside **Google Cloud Shell** under an authenticated NTU student identity (`@e.ntu.edu.sg`) revealed the exact architectural boundary enforced on NTU's shared Gemini Enterprise backend project (`gcp-ntu-gemini-ent-*`):
+
+- **Infrastructure & Billing Isolation:** `0` visible GCP Organizations, `0` visible Folders, `0` linked Cloud Billing accounts, and neither `aiplatform.googleapis.com` (Vertex AI) nor `generativelanguage.googleapis.com` (AI Studio) enabled on the shared project.
+- **Minimal Consumer Metadata Role Only:** On the shared Gemini Enterprise project, the student Google Cloud user holds only `resourcemanager.projects.get` and `serviceusage.services.use` (`Service Usage Consumer`-level metadata access).
+- **Zero IAM Permissions Across All Three Developer Surfaces:** Querying `cloudresourcemanager.googleapis.com/v3/projects/<project>:testIamPermissions` returned HTTP `200 OK` with an empty `{}` body (`0` permissions granted) across every developer and API surface—despite all three APIs being enabled on the project:
+  - **Antigravity (`businessaicode.*`):** `0 / 5` permissions granted (`generateContent`, `fetchQuotaStatus`, `queryConfiguration`, `selfAssignLicense`, `sendTelemetry` all denied).
+  - **IDE Gemini Code Assist (`cloudaicompanion.*`):** `0 / 7` permissions granted (`generateChat`, `generateCode`, `entitlements.get`, `completeCode`, `queryEffectiveSetting` all denied).
+  - **Programmatic `StreamAssist` REST API (`discoveryengine.*`):** `0 / 8` permissions granted (`assistants.assist`, `engines.list`, `sessions.create`, `servingConfigs.search` all denied; live `GET .../engines` returned `403 IAM_PERMISSION_DENIED` across `global`, `us`, and `eu`).
+- **Architectural Cause & Bridge Validation:** Gemini Enterprise decouples browser seat access from raw `user:` GCP IAM roles via **Workforce Identity Federation (`principal://` over Microsoft Entra ID SSO)** and/or **app-scoped web licensing**. Consequently, institutional students can chat freely inside the web UI while `gcloud`, IDE plugins, `agy` CLI, and `StreamAssist` REST scripts are blocked at the IAM boundary—confirming that **`MCP-SuperAssistant` + `local-mcp-gateway` is the only viable path to achieve local terminal, file, and multi-server MCP automation on a student Gemini Enterprise seat.**
