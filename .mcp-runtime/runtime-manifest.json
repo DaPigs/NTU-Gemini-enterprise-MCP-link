@@ -1,37 +1,37 @@
 {
-    "venvPython":  ".mcp-runtime/venv/Scripts/python.exe",
-    "serenaVenvPython":  ".mcp-runtime/venv-serena/Scripts/python.exe",
-    "pptVenvPython":  ".mcp-runtime/venv-ppt/Scripts/python.exe",
-    "nodeExe":  "node",
-    "logDir":  ".mcp-runtime/logs",
-    "scratchDir":  ".mcp-runtime/scratch",
-    "gatewayDir":  "local-mcp-gateway",
-    "desktopCommander":  {
-                             "version":  "0.3.5",
-                             "binPath":  ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
-                         },
-    "browserMcp":  {
-                       "version":  "1.35.0",
-                       "binPath":  ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
-                   },
-    "context7":  {
-                     "version":  "4.9.15",
-                     "binPath":  ".mcp-runtime/npm/node_modules/@upstash/context7-mcp/dist/index.js"
-                 },
-    "codebaseMemory":  {
-                           "version":  "0.13.0",
-                           "binPath":  ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
-                       },
-    "serena":  {
-                   "version":  "2.1.0",
-                   "binPath":  ".mcp-runtime/venv-serena/Scripts/serena.exe"
-               },
-    "markitdown":  {
-                       "version":  "0.0.1a9",
-                       "binPath":  ".mcp-runtime/venv/Scripts/markitdown-mcp.exe"
-                   },
-    "pptMcp":  {
-                   "version":  "3.6.1",
-                   "binPath":  ".mcp-runtime/venv-ppt/Scripts/ppt-mcp.exe"
-               }
+    "venvPython": ".mcp-runtime/venv/Scripts/python.exe",
+    "serenaVenvPython": ".mcp-runtime/venv-serena/Scripts/python.exe",
+    "pptVenvPython": ".mcp-runtime/venv-ppt/Scripts/python.exe",
+    "nodeExe": "node",
+    "logDir": ".mcp-runtime/logs",
+    "scratchDir": ".mcp-runtime/scratch",
+    "gatewayDir": "local-mcp-gateway",
+    "desktopCommander": {
+        "version": "0.3.5",
+        "binPath": ".mcp-runtime/npm/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
+    },
+    "browserMcp": {
+        "version": "1.35.0",
+        "binPath": ".mcp-runtime/npm/node_modules/@agent360/browser-mcp/bin/cli.js"
+    },
+    "context7": {
+        "version": "4.9.15",
+        "binPath": ".mcp-runtime/npm/node_modules/@upstash/context7-mcp/dist/index.js"
+    },
+    "codebaseMemory": {
+        "version": "0.13.0",
+        "binPath": ".mcp-runtime/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
+    },
+    "serena": {
+        "version": "2.1.0",
+        "binPath": ".mcp-runtime/venv-serena/Scripts/serena.exe"
+    },
+    "markitdown": {
+        "version": "0.0.1a9",
+        "binPath": ".mcp-runtime/venv/Scripts/markitdown-mcp.exe"
+    },
+    "pptMcp": {
+        "version": "3.7.0",
+        "binPath": ".mcp-runtime/venv-ppt/Scripts/ppt-mcp.exe"
+    }
 }
